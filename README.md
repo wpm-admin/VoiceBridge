@@ -30,3 +30,10 @@ powershell -ExecutionPolicy Bypass -File .\run.ps1
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
+
+## Документация и пайплайн
+
+- [docs/README.md](docs/README.md) — простой пайплайн (`идея → план → реализация → отчёт → коммит`).
+- [docs/ARCHITECTURE_TZ.md](docs/ARCHITECTURE_TZ.md) — архитектурное ТЗ (адаптеры, изоляция, отказоустойчивость аудио, пакеты).
+- [docs/ideas/BACKLOG.md](docs/ideas/BACKLOG.md) — бэклог идей для следующих версий.
+- [docs/reports/](docs/reports/) — отчёты о выполненных этапах.
