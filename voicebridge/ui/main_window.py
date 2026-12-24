@@ -1,0 +1,1148 @@
+from __future__ import annotations
+
+import os
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .. import APP_NAME, __version__
+from ..audio import list_input_devices, resolve_input_device
+from ..config import (
+    SUPPORTED_LANGUAGES,
+    AppSettings,
+    DictionaryRule,
+    Preset,
+    default_presets,
+)
+from ..dictionary import apply_dictionary, export_dictionary_json, import_dictionary_json
+from ..llm_server import ServerStatus
+from ..storage import HistoryEntry
+
+
+class MainWindow(QMainWindow):
+    """Main dark control center for VoiceBridge. Closing (X) minimizes to tray."""
+
+    toggle_record = Signal()
+    server_check_requested = Signal()
+    server_start_requested = Signal()
+    server_stop_requested = Signal()
+    preset_selected = Signal(str)
+    settings_saved = Signal(object)  # AppSettings
+    presets_saved = Signal(list)  # list[Preset]
+    dictionary_saved = Signal(list)  # list[DictionaryRule]
+    history_rerun_requested = Signal(int, str)  # entry_id, preset_id
+    history_delete_requested = Signal(list)  # list[int]
+    history_clear_requested = Signal()
+    files_start_requested = Signal(list, str, str, bool, bool)  # paths, preset_id, out_dir, ass, txt
+    copy_text_requested = Signal(str)
+    mic_test_toggled = Signal(str)  # preferred mic name (empty = system default)
+    mic_refresh_requested = Signal()
+    minimized_to_tray = Signal()
+
+    def __init__(
+        self,
+        settings: AppSettings,
+        presets: list[Preset],
+        rules: list[DictionaryRule],
+    ) -> None:
+        super().__init__()
+        self.setWindowTitle(f"{APP_NAME} v{__version__}")
+        self.resize(1040, 680)
+        self.setMinimumSize(860, 560)
+
+        self._allow_close = False
+        self._settings = settings
+        self._presets = list(presets)
+        self._rules = list(rules)
+        self._history_entries: list[HistoryEntry] = []
+        self._selected_entry_id: int | None = None
+        self._editing_preset_idx: int = -1
+
+        central = QWidget()
+        self.setCentralWidget(central)
+        root = QHBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        root.addWidget(self._build_sidebar())
+
+        self.stack = QStackedWidget()
+        root.addWidget(self.stack, 1)
+
+        self.stack.addWidget(self._build_status_page())
+        self.stack.addWidget(self._build_files_page())
+        self.stack.addWidget(self._build_history_page())
+        self.stack.addWidget(self._build_presets_page())
+        self.stack.addWidget(self._build_dictionary_page())
+        self.stack.addWidget(self._build_settings_page())
+
+        self.nav_buttons[0].setChecked(True)
+        self.sync_presets(self._presets, self._settings.active_preset_id)
+        self.sync_dictionary(self._rules)
+        self.sync_settings(self._settings)
+
+    def allow_real_close(self) -> None:
+        self._allow_close = True
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if self._allow_close:
+            event.accept()
+            return
+        event.ignore()
+        self.hide()
+        self.minimized_to_tray.emit()
+
+    # ---------- Sidebar ----------
+    def _build_sidebar(self) -> QWidget:
+        bar = QWidget()
+        bar.setObjectName("Sidebar")
+        bar.setFixedWidth(210)
+        lay = QVBoxLayout(bar)
+        lay.setContentsMargins(14, 18, 14, 16)
+        lay.setSpacing(6)
+
+        brand = QLabel("VoiceBridge")
+        brand.setObjectName("BrandLabel")
+        sub = QLabel(f"v{__version__} · Local CPU")
+        sub.setObjectName("MutedText")
+        lay.addWidget(brand)
+        lay.addWidget(sub)
+        lay.addSpacing(14)
+
+        self.nav_group = QButtonGroup(self)
+        self.nav_group.setExclusive(True)
+        self.nav_buttons: list[QPushButton] = []
+        items = [
+            "Статус",
+            "Файлы и субтитры",
+            "История",
+            "Пресеты",
+            "Словарь замен",
+            "Настройки",
+        ]
+        for idx, label in enumerate(items):
+            btn = QPushButton(label)
+            btn.setObjectName("NavBtn")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _c=False, i=idx: self.stack.setCurrentIndex(i))
+            self.nav_group.addButton(btn, idx)
+            self.nav_buttons.append(btn)
+            lay.addWidget(btn)
+
+        lay.addStretch(1)
+
+        self.sidebar_server_lbl = QLabel("● LLM: проверка…")
+        self.sidebar_server_lbl.setObjectName("MutedText")
+        self.sidebar_server_lbl.setWordWrap(True)
+        lay.addWidget(self.sidebar_server_lbl)
+        return bar
+
+    # ---------- Page 0: Status ----------
+    def _build_status_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 22, 24, 22)
+        lay.setSpacing(14)
+
+        title = QLabel("Статус и быстрая диктовка")
+        title.setObjectName("SectionTitle")
+        lay.addWidget(title)
+
+        # Server card
+        srv_card = QFrame()
+        srv_card.setObjectName("AccentCard")
+        s_lay = QVBoxLayout(srv_card)
+        s_lay.setContentsMargins(18, 16, 18, 16)
+        s_lay.setSpacing(8)
+
+        hdr = QHBoxLayout()
+        lbl_t = QLabel("LLM-сервер (ik_llama.cpp · CPU / 0 VRAM)")
+        lbl_t.setStyleSheet("font-weight: 650; font-size: 14px;")
+        self.srv_badge = QLabel("Проверка…")
+        self.srv_badge.setStyleSheet(
+            "background: #232a31; border-radius: 10px; padding: 3px 10px; font-size: 12px;"
+        )
+        hdr.addWidget(lbl_t)
+        hdr.addStretch(1)
+        hdr.addWidget(self.srv_badge)
+        s_lay.addLayout(hdr)
+
+        self.srv_info = QLabel("—")
+        self.srv_info.setObjectName("MutedText")
+        self.srv_info.setWordWrap(True)
+        s_lay.addWidget(self.srv_info)
+
+        s_btns = QHBoxLayout()
+        btn_check = QPushButton("Проверить")
+        btn_check.clicked.connect(self.server_check_requested.emit)
+        btn_start = QPushButton("Подключить / Запустить")
+        btn_start.setObjectName("PrimaryBtn")
+        btn_start.clicked.connect(self.server_start_requested.emit)
+        self.btn_stop_srv = QPushButton("Остановить (только свой)")
+        self.btn_stop_srv.clicked.connect(self.server_stop_requested.emit)
+        s_btns.addWidget(btn_check)
+        s_btns.addWidget(btn_start)
+        s_btns.addWidget(self.btn_stop_srv)
+        s_btns.addStretch(1)
+        s_lay.addLayout(s_btns)
+        lay.addWidget(srv_card)
+
+        # Quick dictation card
+        rec_card = QFrame()
+        rec_card.setObjectName("Card")
+        r_lay = QVBoxLayout(rec_card)
+        r_lay.setContentsMargins(18, 16, 18, 16)
+        r_lay.setSpacing(10)
+
+        row = QHBoxLayout()
+        self.status_preset_combo = QComboBox()
+        self.status_preset_combo.setMinimumWidth(240)
+        self.status_preset_combo.currentIndexChanged.connect(self._on_status_preset_changed)
+
+        self.hotkey_badge = QLabel(f"Хоткей: {self._settings.hotkey}")
+        self.hotkey_badge.setObjectName("MutedText")
+
+        self.btn_record = QPushButton("Начать запись")
+        self.btn_record.setObjectName("PrimaryBtn")
+        self.btn_record.clicked.connect(self.toggle_record.emit)
+
+        row.addWidget(QLabel("Режим:"))
+        row.addWidget(self.status_preset_combo)
+        row.addSpacing(12)
+        row.addWidget(self.hotkey_badge)
+        row.addStretch(1)
+        row.addWidget(self.btn_record)
+        r_lay.addLayout(row)
+
+        self.asr_state_lbl = QLabel("Готово к диктовке.")
+        self.asr_state_lbl.setObjectName("MutedText")
+        self.status_mic_lbl = QLabel("Микрофон: проверка…")
+        self.status_mic_lbl.setObjectName("MutedText")
+        r_lay.addWidget(self.asr_state_lbl)
+        r_lay.addWidget(self.status_mic_lbl)
+        lay.addWidget(rec_card)
+
+        # Last result card
+        last_card = QFrame()
+        last_card.setObjectName("Card")
+        l_lay = QVBoxLayout(last_card)
+        l_lay.setContentsMargins(18, 16, 18, 16)
+        l_lay.setSpacing(8)
+        lh = QHBoxLayout()
+        lh.addWidget(QLabel("Последний результат"))
+        lh.addStretch(1)
+        btn_copy_last = QPushButton("Копировать")
+        btn_copy_last.clicked.connect(
+            lambda: self.copy_text_requested.emit(self.last_final_edit.toPlainText())
+        )
+        lh.addWidget(btn_copy_last)
+        l_lay.addLayout(lh)
+
+        self.last_raw_edit = QPlainTextEdit()
+        self.last_raw_edit.setReadOnly(True)
+        self.last_raw_edit.setPlaceholderText("Сырая транскрибация (ASR)…")
+        self.last_raw_edit.setMaximumHeight(95)
+
+        self.last_final_edit = QPlainTextEdit()
+        self.last_final_edit.setReadOnly(True)
+        self.last_final_edit.setPlaceholderText("Готовый очищенный/переведённый текст…")
+
+        l_lay.addWidget(QLabel("ASR:"))
+        l_lay.addWidget(self.last_raw_edit)
+        l_lay.addWidget(QLabel("Итог:"))
+        l_lay.addWidget(self.last_final_edit, 1)
+        lay.addWidget(last_card, 1)
+        return page
+
+    # ---------- Page 1: Files & Subtitles ----------
+    def _build_files_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 22, 24, 22)
+        lay.setSpacing(12)
+
+        title = QLabel("Обработка аудио и видео (субтитры SRT / ASS)")
+        title.setObjectName("SectionTitle")
+        lay.addWidget(title)
+
+        top_btns = QHBoxLayout()
+        btn_add = QPushButton("Добавить файлы…")
+        btn_add.clicked.connect(self._add_media_files)
+        btn_rm = QPushButton("Убрать выбранные")
+        btn_rm.clicked.connect(self._remove_selected_media)
+        btn_clr = QPushButton("Очистить список")
+        btn_clr.clicked.connect(lambda: self.files_list.clear())
+        top_btns.addWidget(btn_add)
+        top_btns.addWidget(btn_rm)
+        top_btns.addWidget(btn_clr)
+        top_btns.addStretch(1)
+        lay.addLayout(top_btns)
+
+        self.files_list = QListWidget()
+        self.files_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.files_list.setMaximumHeight(170)
+        lay.addWidget(self.files_list)
+
+        opts = QFrame()
+        opts.setObjectName("Card")
+        ol = QFormLayout(opts)
+        ol.setContentsMargins(16, 14, 16, 14)
+
+        self.files_preset_combo = QComboBox()
+        ol.addRow("Пресет перевода:", self.files_preset_combo)
+
+        out_row = QHBoxLayout()
+        self.files_out_edit = QLineEdit()
+        self.files_out_edit.setPlaceholderText("Пусто = рядом с исходным файлом")
+        btn_out = QPushButton("Папка…")
+        btn_out.clicked.connect(self._pick_files_out_dir)
+        btn_open_out = QPushButton("Открыть")
+        btn_open_out.clicked.connect(self._open_files_out_dir)
+        out_row.addWidget(self.files_out_edit, 1)
+        out_row.addWidget(btn_out)
+        out_row.addWidget(btn_open_out)
+        ol.addRow("Куда сохранять:", out_row)
+
+        fmt_row = QHBoxLayout()
+        self.chk_write_ass = QCheckBox("Создавать .ass")
+        self.chk_write_ass.setChecked(True)
+        self.chk_write_txt = QCheckBox("Создавать .txt")
+        fmt_row.addWidget(self.chk_write_ass)
+        fmt_row.addWidget(self.chk_write_txt)
+        fmt_row.addStretch(1)
+        ol.addRow("Форматы:", fmt_row)
+        lay.addWidget(opts)
+
+        act_row = QHBoxLayout()
+        self.btn_files_start = QPushButton("Обработать файлы")
+        self.btn_files_start.setObjectName("PrimaryBtn")
+        self.btn_files_start.clicked.connect(self._emit_files_start)
+        self.files_progress = QProgressBar()
+        self.files_progress.setValue(0)
+        act_row.addWidget(self.btn_files_start)
+        act_row.addWidget(self.files_progress, 1)
+        lay.addLayout(act_row)
+
+        self.files_log = QPlainTextEdit()
+        self.files_log.setReadOnly(True)
+        self.files_log.setPlaceholderText("Лог обработки…")
+        lay.addWidget(self.files_log, 1)
+        return page
+
+    # ---------- Page 2: History ----------
+    def _build_history_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 22, 24, 22)
+        lay.setSpacing(12)
+
+        hdr = QHBoxLayout()
+        title = QLabel("История записей (только текст)")
+        title.setObjectName("SectionTitle")
+        hdr.addWidget(title)
+        hdr.addStretch(1)
+        btn_del = QPushButton("Удалить выбранные")
+        btn_del.clicked.connect(self._delete_selected_history)
+        btn_clear = QPushButton("Очистить всё")
+        btn_clear.setObjectName("DangerBtn")
+        btn_clear.clicked.connect(self._clear_all_history)
+        hdr.addWidget(btn_del)
+        hdr.addWidget(btn_clear)
+        lay.addLayout(hdr)
+
+        self.hist_search = QLineEdit()
+        self.hist_search.setPlaceholderText("Поиск по сырому тексту, результату или пресету…")
+        self.hist_search.textChanged.connect(self._filter_history_table)
+        lay.addWidget(self.hist_search)
+
+        self.hist_table = QTableWidget(0, 4)
+        self.hist_table.setHorizontalHeaderLabels(["Время", "Пресет", "ASR", "Итог"])
+        self.hist_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.hist_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.hist_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.hist_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.hist_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.hist_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.hist_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.hist_table.itemSelectionChanged.connect(self._on_history_selection)
+        lay.addWidget(self.hist_table, 2)
+
+        detail = QFrame()
+        detail.setObjectName("Card")
+        dl = QVBoxLayout(detail)
+        dl.setContentsMargins(14, 12, 14, 12)
+        dl.setSpacing(8)
+
+        d_row = QHBoxLayout()
+        self.hist_rerun_combo = QComboBox()
+        btn_rerun = QPushButton("Перевести заново")
+        btn_rerun.setObjectName("PrimaryBtn")
+        btn_rerun.clicked.connect(self._rerun_selected_history)
+        btn_copy_hist = QPushButton("Копировать итог")
+        btn_copy_hist.clicked.connect(
+            lambda: self.copy_text_requested.emit(self.hist_final_view.toPlainText())
+        )
+        d_row.addWidget(QLabel("Перепрогнать с пресетом:"))
+        d_row.addWidget(self.hist_rerun_combo)
+        d_row.addWidget(btn_rerun)
+        d_row.addStretch(1)
+        d_row.addWidget(btn_copy_hist)
+        dl.addLayout(d_row)
+
+        tx_row = QHBoxLayout()
+        self.hist_raw_view = QPlainTextEdit()
+        self.hist_raw_view.setReadOnly(True)
+        self.hist_raw_view.setPlaceholderText("Сырой текст ASR…")
+        self.hist_final_view = QPlainTextEdit()
+        self.hist_final_view.setReadOnly(True)
+        self.hist_final_view.setPlaceholderText("Итоговый текст…")
+        tx_row.addWidget(self.hist_raw_view)
+        tx_row.addWidget(self.hist_final_view)
+        dl.addLayout(tx_row)
+        lay.addWidget(detail, 1)
+        return page
+
+    # ---------- Page 3: Presets ----------
+    def _build_presets_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 22, 24, 22)
+        lay.setSpacing(12)
+
+        hdr = QHBoxLayout()
+        title = QLabel("Пресеты очистки и перевода")
+        title.setObjectName("SectionTitle")
+        hdr.addWidget(title)
+        hdr.addStretch(1)
+        btn_new = QPushButton("Новый пресет")
+        btn_new.clicked.connect(self._new_preset)
+        btn_reset = QPushButton("Сбросить по умолчанию")
+        btn_reset.clicked.connect(self._reset_presets)
+        hdr.addWidget(btn_new)
+        hdr.addWidget(btn_reset)
+        lay.addLayout(hdr)
+
+        body = QHBoxLayout()
+        self.preset_list = QListWidget()
+        self.preset_list.setFixedWidth(240)
+        self.preset_list.currentRowChanged.connect(self._load_preset_editor)
+        body.addWidget(self.preset_list)
+
+        ed = QFrame()
+        ed.setObjectName("Card")
+        fl = QFormLayout(ed)
+        fl.setContentsMargins(16, 14, 16, 14)
+
+        self.pe_name = QLineEdit()
+        self.pe_short = QLineEdit()
+        self.pe_src = QComboBox()
+        self.pe_tgt = QComboBox()
+        for code, lbl in SUPPORTED_LANGUAGES.items():
+            self.pe_src.addItem(lbl, code)
+        self.pe_tgt.addItem("Same (без перевода)", "same")
+        for code, lbl in SUPPORTED_LANGUAGES.items():
+            if code != "auto":
+                self.pe_tgt.addItem(lbl, code)
+        self.pe_temp = QDoubleSpinBox()
+        self.pe_temp.setRange(0.0, 1.5)
+        self.pe_temp.setSingleStep(0.05)
+        self.pe_use_dict = QCheckBox("Применять Custom Dictionary")
+        self.pe_use_llm = QCheckBox("Обрабатывать через LLM")
+        self.pe_is_sub = QCheckBox("Режим субтитров (JSON batch)")
+        self.pe_prompt = QPlainTextEdit()
+        self.pe_prompt.setMinimumHeight(170)
+
+        fl.addRow("Название:", self.pe_name)
+        fl.addRow("Короткая метка (HUD):", self.pe_short)
+        fl.addRow("Исходный язык:", self.pe_src)
+        fl.addRow("Целевой язык:", self.pe_tgt)
+        fl.addRow("Температура:", self.pe_temp)
+        fl.addRow("", self.pe_use_dict)
+        fl.addRow("", self.pe_use_llm)
+        fl.addRow("", self.pe_is_sub)
+        fl.addRow("Инструкция (prompt):", self.pe_prompt)
+
+        pbtns = QHBoxLayout()
+        btn_save_p = QPushButton("Сохранить пресет")
+        btn_save_p.setObjectName("PrimaryBtn")
+        btn_save_p.clicked.connect(self._save_current_preset)
+        btn_del_p = QPushButton("Удалить пресет")
+        btn_del_p.setObjectName("DangerBtn")
+        btn_del_p.clicked.connect(self._delete_current_preset)
+        pbtns.addWidget(btn_save_p)
+        pbtns.addWidget(btn_del_p)
+        pbtns.addStretch(1)
+        fl.addRow("", pbtns)
+
+        body.addWidget(ed, 1)
+        lay.addLayout(body, 1)
+        return page
+
+    # ---------- Page 4: Custom Dictionary ----------
+    def _build_dictionary_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 22, 24, 22)
+        lay.setSpacing(12)
+
+        hdr = QHBoxLayout()
+        title = QLabel("Custom Dictionary (словарь замен)")
+        title.setObjectName("SectionTitle")
+        hdr.addWidget(title)
+        hdr.addStretch(1)
+        btn_imp = QPushButton("Импорт JSON")
+        btn_imp.clicked.connect(self._import_dict)
+        btn_exp = QPushButton("Экспорт JSON")
+        btn_exp.clicked.connect(self._export_dict)
+        hdr.addWidget(btn_imp)
+        hdr.addWidget(btn_exp)
+        lay.addLayout(hdr)
+
+        add_card = QFrame()
+        add_card.setObjectName("Card")
+        al = QHBoxLayout(add_card)
+        al.setContentsMargins(14, 12, 14, 12)
+        self.dict_heard_edit = QLineEdit()
+        self.dict_heard_edit.setPlaceholderText("Когда слышит (через запятую): чикауке, чекаут")
+        self.dict_rep_edit = QLineEdit()
+        self.dict_rep_edit.setPlaceholderText("Заменять на: checkout")
+        self.dict_case_chk = QCheckBox("Регистр")
+        btn_add_rule = QPushButton("Добавить")
+        btn_add_rule.setObjectName("PrimaryBtn")
+        btn_add_rule.clicked.connect(self._add_dict_rule)
+        al.addWidget(self.dict_heard_edit, 2)
+        al.addWidget(self.dict_rep_edit, 1)
+        al.addWidget(self.dict_case_chk)
+        al.addWidget(btn_add_rule)
+        lay.addWidget(add_card)
+
+        self.dict_table = QTableWidget(0, 4)
+        self.dict_table.setHorizontalHeaderLabels(["Вкл", "Варианты распознавания", "Замена", "Регистр"])
+        self.dict_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.dict_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.dict_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.dict_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.dict_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        lay.addWidget(self.dict_table, 1)
+
+        row_btns = QHBoxLayout()
+        btn_toggle_rule = QPushButton("Вкл / Выкл")
+        btn_toggle_rule.clicked.connect(self._toggle_dict_rule)
+        btn_del_rule = QPushButton("Удалить правило")
+        btn_del_rule.setObjectName("DangerBtn")
+        btn_del_rule.clicked.connect(self._delete_dict_rule)
+        row_btns.addWidget(btn_toggle_rule)
+        row_btns.addWidget(btn_del_rule)
+        row_btns.addStretch(1)
+        lay.addLayout(row_btns)
+
+        test_card = QFrame()
+        test_card.setObjectName("Card")
+        tl = QVBoxLayout(test_card)
+        tl.setContentsMargins(14, 10, 14, 10)
+        tl.addWidget(QLabel("Проверка замен в реальном времени:"))
+        self.dict_test_in = QLineEdit()
+        self.dict_test_in.setPlaceholderText("Введите фразу, например: в чикауке упала фетка на prot")
+        self.dict_test_in.textChanged.connect(self._update_dict_preview)
+        self.dict_test_out = QLabel("—")
+        self.dict_test_out.setStyleSheet("color: #4de2cf; padding-top: 2px;")
+        tl.addWidget(self.dict_test_in)
+        tl.addWidget(self.dict_test_out)
+        lay.addWidget(test_card)
+        return page
+
+    # ---------- Page 5: Settings ----------
+    def _build_settings_page(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        inner = QWidget()
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(24, 22, 24, 22)
+        lay.setSpacing(14)
+
+        title = QLabel("Настройки")
+        title.setObjectName("SectionTitle")
+        lay.addWidget(title)
+
+        # LLM card
+        llm_card = QFrame()
+        llm_card.setObjectName("Card")
+        lf = QFormLayout(llm_card)
+        lf.setContentsMargins(16, 14, 16, 14)
+
+        self.st_llama_exe = QLineEdit()
+        self.st_llm_model = QComboBox()
+        self.st_llm_model.setEditable(True)
+        btn_browse_model = QPushButton("Файл…")
+        btn_browse_model.clicked.connect(self._browse_llm_model)
+        mrow = QHBoxLayout()
+        mrow.addWidget(self.st_llm_model, 1)
+        mrow.addWidget(btn_browse_model)
+
+        self.st_llm_host = QLineEdit()
+        self.st_llm_port = QSpinBox()
+        self.st_llm_port.setRange(1024, 65535)
+        self.st_llm_threads = QSpinBox()
+        self.st_llm_threads.setRange(1, 64)
+        self.st_llm_ctx = QSpinBox()
+        self.st_llm_ctx.setRange(512, 32768)
+        self.st_llm_ctx.setSingleStep(512)
+        self.st_llm_autostart = QCheckBox(
+            "Автоматически запускать ik_llama.cpp при старте, если он ещё не запущен"
+        )
+
+        lf.addRow("llama-server.exe:", self.st_llama_exe)
+        lf.addRow("GGUF модель (RAM):", mrow)
+        lf.addRow("Host:", self.st_llm_host)
+        lf.addRow("Port:", self.st_llm_port)
+        lf.addRow("Потоки CPU:", self.st_llm_threads)
+        lf.addRow("Контекст:", self.st_llm_ctx)
+        lf.addRow("", self.st_llm_autostart)
+        lay.addWidget(llm_card)
+
+        # ASR card
+        asr_card = QFrame()
+        asr_card.setObjectName("Card")
+        af = QFormLayout(asr_card)
+        af.setContentsMargins(16, 14, 16, 14)
+        self.st_asr_device = QComboBox()
+        self.st_asr_device.addItem("CPU (0 VRAM, рекомендуется)", "cpu")
+        self.st_asr_device.addItem("CUDA (GPU)", "cuda")
+        self.st_parakeet_model = QLineEdit()
+        self.st_mpv_path = QLineEdit()
+        af.addRow("Устройство ASR:", self.st_asr_device)
+        af.addRow("Parakeet GGUF:", self.st_parakeet_model)
+        af.addRow("mpv.com (для видео):", self.st_mpv_path)
+        lay.addWidget(asr_card)
+
+        # UX card
+        ux_card = QFrame()
+        ux_card.setObjectName("Card")
+        uf = QFormLayout(ux_card)
+        uf.setContentsMargins(16, 14, 16, 14)
+        self.st_hotkey = QLineEdit()
+        self.st_hotkey.setPlaceholderText("<alt>+<win>")
+        self.st_mic = QComboBox()
+        mic_row = QHBoxLayout()
+        mic_row.addWidget(self.st_mic, 1)
+        self.btn_mic_refresh = QPushButton("Обновить")
+        self.btn_mic_refresh.clicked.connect(self._on_mic_refresh_clicked)
+        self.btn_mic_test = QPushButton("Тест микрофона")
+        self.btn_mic_test.setCheckable(True)
+        self.btn_mic_test.clicked.connect(self._on_mic_test_clicked)
+        mic_row.addWidget(self.btn_mic_refresh)
+        mic_row.addWidget(self.btn_mic_test)
+
+        self.mic_level_bar = QProgressBar()
+        self.mic_level_bar.setRange(0, 100)
+        self.mic_level_bar.setValue(0)
+        self.mic_level_bar.setFormat("%p%")
+        self.mic_test_lbl = QLabel("Нажмите «Тест микрофона» и скажите пару слов.")
+        self.mic_test_lbl.setObjectName("MutedText")
+
+        self.st_autopaste = QCheckBox("Автовставка Ctrl+V (результат остаётся в буфере)")
+        self.st_paste_delay = QSpinBox()
+        self.st_paste_delay.setRange(0, 1500)
+        self.st_show_overlay = QCheckBox("Показывать плавающий HUD-оверлей")
+        self.st_start_min = QCheckBox("Запускать свёрнутым в трей")
+        uf.addRow("Глобальный хоткей (Toggle):", self.st_hotkey)
+        uf.addRow("Микрофон:", mic_row)
+        uf.addRow("Уровень сигнала:", self.mic_level_bar)
+        uf.addRow("", self.mic_test_lbl)
+        uf.addRow("Задержка перед Ctrl+V (мс):", self.st_paste_delay)
+        uf.addRow("", self.st_autopaste)
+        uf.addRow("", self.st_show_overlay)
+        uf.addRow("", self.st_start_min)
+        lay.addWidget(ux_card)
+
+        btn_save = QPushButton("Сохранить настройки")
+        btn_save.setObjectName("PrimaryBtn")
+        btn_save.clicked.connect(self._save_settings)
+        lay.addWidget(btn_save, alignment=Qt.AlignmentFlag.AlignLeft)
+        lay.addStretch(1)
+
+        scroll.setWidget(inner)
+        return scroll
+
+    # ---------- Sync helpers ----------
+    def update_server_status(self, st: ServerStatus) -> None:
+        if st.state == "ready_external":
+            badge, color = "Внешний (не закроем)", "#38bdf8"
+        elif st.state == "ready_owned":
+            badge, color = "Запущен VoiceBridge", "#34d399"
+        elif st.state == "starting":
+            badge, color = "Запускается…", "#fbbf24"
+        elif st.state == "error":
+            badge, color = "Ошибка", "#f87171"
+        else:
+            badge, color = "Остановлен", "#9ba5b0"
+
+        self.srv_badge.setText(badge)
+        self.srv_badge.setStyleSheet(
+            f"background: #1b2228; border: 1px solid {color}; color: {color}; "
+            "border-radius: 10px; padding: 3px 10px; font-size: 12px; font-weight: 600;"
+        )
+        model_info = f" · модель: {st.active_model}" if st.active_model else ""
+        self.srv_info.setText(f"{st.base_url}{model_info}\n{st.message}")
+        self.sidebar_server_lbl.setText(f"● LLM: {badge}")
+        self.sidebar_server_lbl.setStyleSheet(f"color: {color}; font-size: 12px;")
+        self.btn_stop_srv.setEnabled(st.we_started and st.state in ("ready_owned", "starting"))
+
+    def set_dictation_state(self, state: str, message: str = "") -> None:
+        if state == "recording":
+            self.btn_record.setText("Остановить запись")
+            self.asr_state_lbl.setText(message or "Идёт запись с микрофона…")
+        elif state == "transcribing":
+            self.btn_record.setText("Обработка…")
+            self.asr_state_lbl.setText(message or "Распознавание речи (ASR)…")
+        elif state == "translating":
+            self.btn_record.setText("Перевод…")
+            self.asr_state_lbl.setText(message or "Очистка и перевод (LLM)…")
+        elif state == "error":
+            self.btn_record.setText("Начать запись")
+            self.asr_state_lbl.setText(message or "Ошибка")
+        else:
+            self.btn_record.setText("Начать запись")
+            self.asr_state_lbl.setText(message or "Готово к диктовке.")
+
+    def set_last_result(self, entry: HistoryEntry) -> None:
+        self.last_raw_edit.setPlainText(entry.raw_text)
+        self.last_final_edit.setPlainText(entry.final_text)
+
+    def sync_presets(self, presets: list[Preset], active_id: str) -> None:
+        self._presets = list(presets)
+
+        self.status_preset_combo.blockSignals(True)
+        self.status_preset_combo.clear()
+        for p in self._presets:
+            if not p.is_subtitle_preset:
+                self.status_preset_combo.addItem(p.name, p.id)
+        idx = self.status_preset_combo.findData(active_id)
+        if idx >= 0:
+            self.status_preset_combo.setCurrentIndex(idx)
+        self.status_preset_combo.blockSignals(False)
+
+        self.files_preset_combo.clear()
+        for p in self._presets:
+            if p.is_subtitle_preset or p.use_llm:
+                self.files_preset_combo.addItem(p.name, p.id)
+        sub_idx = self.files_preset_combo.findData("en_to_ru_subtitles")
+        if sub_idx >= 0:
+            self.files_preset_combo.setCurrentIndex(sub_idx)
+
+        self.hist_rerun_combo.clear()
+        for p in self._presets:
+            if not p.is_subtitle_preset:
+                self.hist_rerun_combo.addItem(p.name, p.id)
+
+        self.preset_list.blockSignals(True)
+        self.preset_list.clear()
+        for p in self._presets:
+            self.preset_list.addItem(p.name)
+        self.preset_list.blockSignals(False)
+        if self._presets:
+            self.preset_list.setCurrentRow(0)
+            self._load_preset_editor(0)
+
+    def sync_history(self, entries: list[HistoryEntry]) -> None:
+        self._history_entries = list(entries)
+        self._filter_history_table(self.hist_search.text())
+
+    def sync_dictionary(self, rules: list[DictionaryRule]) -> None:
+        self._rules = list(rules)
+        self.dict_table.setRowCount(len(self._rules))
+        for row, r in enumerate(self._rules):
+            en_item = QTableWidgetItem("Да" if r.enabled else "Нет")
+            en_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.dict_table.setItem(row, 0, en_item)
+            self.dict_table.setItem(row, 1, QTableWidgetItem(", ".join(r.heard)))
+            self.dict_table.setItem(row, 2, QTableWidgetItem(r.replace_with))
+            cs_item = QTableWidgetItem("Да" if r.case_sensitive else "Нет")
+            cs_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.dict_table.setItem(row, 3, cs_item)
+        self._update_dict_preview(self.dict_test_in.text())
+
+    def sync_settings(self, s: AppSettings) -> None:
+        self._settings = s
+        self.st_llama_exe.setText(s.llama_server_exe)
+        self.st_llm_model.clear()
+        for m in s.extra_known_models():
+            self.st_llm_model.addItem(m)
+        if self.st_llm_model.findText(s.llm_model_path) < 0:
+            self.st_llm_model.addItem(s.llm_model_path)
+        self.st_llm_model.setCurrentText(s.llm_model_path)
+        self.st_llm_host.setText(s.llm_host)
+        self.st_llm_port.setValue(s.llm_port)
+        self.st_llm_threads.setValue(s.llm_threads)
+        self.st_llm_ctx.setValue(s.llm_context)
+        self.st_llm_autostart.setChecked(s.llm_auto_start)
+        di = self.st_asr_device.findData(s.asr_device)
+        self.st_asr_device.setCurrentIndex(max(0, di))
+        self.st_parakeet_model.setText(s.parakeet_model_path)
+        self.st_mpv_path.setText(s.mpv_path)
+        self.st_hotkey.setText(s.hotkey)
+        self.hotkey_badge.setText(f"Хоткей: {s.hotkey}")
+        self.refresh_mic_list(refresh_audio=False, preferred_name=s.mic_device_name, preferred_index=s.mic_device)
+        self.st_autopaste.setChecked(s.auto_paste)
+        self.st_paste_delay.setValue(s.paste_delay_ms)
+        self.st_show_overlay.setChecked(s.show_overlay)
+        self.st_start_min.setChecked(s.start_minimized)
+
+    def append_files_log(self, text: str) -> None:
+        self.files_log.appendPlainText(text)
+
+    def set_files_progress(self, pct: int, busy: bool) -> None:
+        self.files_progress.setValue(max(0, min(100, pct)))
+        self.btn_files_start.setEnabled(not busy)
+
+    # ---------- Internal slots ----------
+    def _on_status_preset_changed(self, idx: int) -> None:
+        pid = self.status_preset_combo.itemData(idx)
+        if pid:
+            self.preset_selected.emit(str(pid))
+
+    def _add_media_files(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Выберите аудио или видео",
+            "",
+            "Media (*.mp4 *.mkv *.mov *.avi *.webm *.mp3 *.wav *.m4a *.ogg *.flac);;All (*.*)",
+        )
+        existing = {self.files_list.item(i).text() for i in range(self.files_list.count())}
+        for f in files:
+            if f not in existing:
+                self.files_list.addItem(QListWidgetItem(f))
+
+    def _remove_selected_media(self) -> None:
+        for item in self.files_list.selectedItems():
+            self.files_list.takeItem(self.files_list.row(item))
+
+    def _pick_files_out_dir(self) -> None:
+        d = QFileDialog.getExistingDirectory(self, "Папка для сохранения субтитров")
+        if d:
+            self.files_out_edit.setText(d)
+
+    def _open_files_out_dir(self) -> None:
+        d = self.files_out_edit.text().strip()
+        if not d and self.files_list.count() > 0:
+            d = str(Path(self.files_list.item(0).text()).parent)
+        if d and Path(d).exists():
+            os.startfile(d)
+
+    def _emit_files_start(self) -> None:
+        paths = [self.files_list.item(i).text() for i in range(self.files_list.count())]
+        if not paths:
+            QMessageBox.information(self, APP_NAME, "Добавьте хотя бы один аудио/видеофайл.")
+            return
+        pid = str(self.files_preset_combo.currentData() or "en_to_ru_subtitles")
+        self.files_log.clear()
+        self.files_start_requested.emit(
+            paths,
+            pid,
+            self.files_out_edit.text().strip(),
+            self.chk_write_ass.isChecked(),
+            self.chk_write_txt.isChecked(),
+        )
+
+    def _filter_history_table(self, query: str) -> None:
+        q = query.strip().lower()
+        filtered = [
+            e
+            for e in self._history_entries
+            if not q
+            or q in e.raw_text.lower()
+            or q in e.final_text.lower()
+            or q in e.preset_name.lower()
+        ]
+        self.hist_table.setRowCount(len(filtered))
+        for row, e in enumerate(filtered):
+            ts = e.created_at
+            try:
+                ts = datetime.fromisoformat(e.created_at).astimezone().strftime("%d.%m %H:%M")
+            except Exception:
+                pass
+            t_item = QTableWidgetItem(ts)
+            t_item.setData(Qt.ItemDataRole.UserRole, e.id)
+            self.hist_table.setItem(row, 0, t_item)
+            self.hist_table.setItem(row, 1, QTableWidgetItem(e.preset_name))
+            self.hist_table.setItem(row, 2, QTableWidgetItem(e.raw_text[:120]))
+            self.hist_table.setItem(row, 3, QTableWidgetItem(e.final_text[:120]))
+
+    def _on_history_selection(self) -> None:
+        rows = self.hist_table.selectionModel().selectedRows()
+        if not rows:
+            self._selected_entry_id = None
+            return
+        eid = self.hist_table.item(rows[0].row(), 0).data(Qt.ItemDataRole.UserRole)
+        self._selected_entry_id = int(eid)
+        for e in self._history_entries:
+            if e.id == self._selected_entry_id:
+                self.hist_raw_view.setPlainText(e.raw_text)
+                self.hist_final_view.setPlainText(e.final_text)
+                break
+
+    def _rerun_selected_history(self) -> None:
+        if self._selected_entry_id is None:
+            return
+        pid = str(self.hist_rerun_combo.currentData() or "")
+        if pid:
+            self.history_rerun_requested.emit(self._selected_entry_id, pid)
+
+    def _delete_selected_history(self) -> None:
+        rows = self.hist_table.selectionModel().selectedRows()
+        ids = [int(self.hist_table.item(r.row(), 0).data(Qt.ItemDataRole.UserRole)) for r in rows]
+        if ids:
+            self.history_delete_requested.emit(ids)
+
+    def _clear_all_history(self) -> None:
+        if not self._history_entries:
+            return
+        ans = QMessageBox.question(
+            self,
+            "Очистить историю",
+            f"Удалить все записи истории ({len(self._history_entries)})?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if ans == QMessageBox.StandardButton.Yes:
+            self.history_clear_requested.emit()
+
+    def _load_preset_editor(self, row: int) -> None:
+        if row < 0 or row >= len(self._presets):
+            self._editing_preset_idx = -1
+            return
+        self._editing_preset_idx = row
+        p = self._presets[row]
+        self.pe_name.setText(p.name)
+        self.pe_short.setText(p.short_label)
+        self.pe_src.setCurrentIndex(max(0, self.pe_src.findData(p.source_lang)))
+        self.pe_tgt.setCurrentIndex(max(0, self.pe_tgt.findData(p.target_lang)))
+        self.pe_temp.setValue(p.temperature)
+        self.pe_use_dict.setChecked(p.use_dictionary)
+        self.pe_use_llm.setChecked(p.use_llm)
+        self.pe_is_sub.setChecked(p.is_subtitle_preset)
+        self.pe_prompt.setPlainText(p.system_prompt)
+
+    def _new_preset(self) -> None:
+        pid = f"custom_{int(datetime.now().timestamp())}"
+        self._presets.append(
+            Preset(
+                id=pid,
+                name="Новый пресет",
+                short_label="Custom",
+                source_lang="ru",
+                target_lang="en",
+                system_prompt="Clean filler words and translate into clear English. Return ONLY the result.",
+            )
+        )
+        self.presets_saved.emit(list(self._presets))
+        self.preset_list.setCurrentRow(len(self._presets) - 1)
+
+    def _save_current_preset(self) -> None:
+        if self._editing_preset_idx < 0 or self._editing_preset_idx >= len(self._presets):
+            return
+        old = self._presets[self._editing_preset_idx]
+        self._presets[self._editing_preset_idx] = Preset(
+            id=old.id,
+            name=self.pe_name.text().strip() or old.name,
+            short_label=self.pe_short.text().strip() or old.short_label,
+            source_lang=str(self.pe_src.currentData() or "auto"),
+            target_lang=str(self.pe_tgt.currentData() or "same"),
+            system_prompt=self.pe_prompt.toPlainText().strip(),
+            temperature=float(self.pe_temp.value()),
+            use_dictionary=self.pe_use_dict.isChecked(),
+            use_llm=self.pe_use_llm.isChecked(),
+            is_subtitle_preset=self.pe_is_sub.isChecked(),
+        )
+        self.presets_saved.emit(list(self._presets))
+
+    def _delete_current_preset(self) -> None:
+        if len(self._presets) <= 1 or self._editing_preset_idx < 0:
+            return
+        self._presets.pop(self._editing_preset_idx)
+        self.presets_saved.emit(list(self._presets))
+
+    def _reset_presets(self) -> None:
+        self._presets = default_presets()
+        self.presets_saved.emit(list(self._presets))
+
+    def _add_dict_rule(self) -> None:
+        heard = [x.strip() for x in self.dict_heard_edit.text().split(",") if x.strip()]
+        rep = self.dict_rep_edit.text().strip()
+        if not heard or not rep:
+            return
+        self._rules.append(
+            DictionaryRule(
+                heard=heard,
+                replace_with=rep,
+                case_sensitive=self.dict_case_chk.isChecked(),
+                enabled=True,
+            )
+        )
+        self.dict_heard_edit.clear()
+        self.dict_rep_edit.clear()
+        self.dictionary_saved.emit(list(self._rules))
+
+    def _toggle_dict_rule(self) -> None:
+        rows = sorted({i.row() for i in self.dict_table.selectedItems()})
+        for r in rows:
+            if 0 <= r < len(self._rules):
+                self._rules[r].enabled = not self._rules[r].enabled
+        if rows:
+            self.dictionary_saved.emit(list(self._rules))
+
+    def _delete_dict_rule(self) -> None:
+        rows = sorted({i.row() for i in self.dict_table.selectedItems()}, reverse=True)
+        for r in rows:
+            if 0 <= r < len(self._rules):
+                self._rules.pop(r)
+        if rows:
+            self.dictionary_saved.emit(list(self._rules))
+
+    def _import_dict(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Импорт словаря JSON", "", "JSON (*.json)")
+        if not path:
+            return
+        try:
+            imported = import_dictionary_json(Path(path))
+            if imported:
+                self._rules.extend(imported)
+                self.dictionary_saved.emit(list(self._rules))
+        except Exception as exc:
+            QMessageBox.warning(self, APP_NAME, f"Ошибка импорта: {exc}")
+
+    def _export_dict(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Экспорт словаря JSON", "voicebridge-dictionary.json", "JSON (*.json)"
+        )
+        if not path:
+            return
+        try:
+            export_dictionary_json(self._rules, Path(path))
+        except Exception as exc:
+            QMessageBox.warning(self, APP_NAME, f"Ошибка экспорта: {exc}")
+
+    def _update_dict_preview(self, text: str) -> None:
+        if not text:
+            self.dict_test_out.setText("—")
+            return
+        res, hits = apply_dictionary(text, self._rules)
+        self.dict_test_out.setText(f"{res}  (замен: {hits})")
+
+    def _browse_llm_model(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Выберите модель GGUF", "", "GGUF (*.gguf)")
+        if path:
+            self.st_llm_model.setCurrentText(path)
+
+    def set_mic_test_state(self, running: bool, message: str = "") -> None:
+        self.btn_mic_test.blockSignals(True)
+        self.btn_mic_test.setChecked(running)
+        self.btn_mic_test.setText("Остановить тест" if running else "Тест микрофона")
+        self.btn_mic_test.blockSignals(False)
+        if not running:
+            self.mic_level_bar.setValue(0)
+        if message:
+            self.mic_test_lbl.setText(message)
+
+    def set_mic_test_level(self, level: float) -> None:
+        pct = max(0, min(100, int(round(level * 100))))
+        self.mic_level_bar.setValue(pct)
+        if pct >= 8:
+            self.mic_test_lbl.setText(f"Сигнал отличный ({pct}%) — микрофон работает.")
+
+    def refresh_mic_list(
+        self,
+        *,
+        refresh_audio: bool = True,
+        preferred_name: str = "",
+        preferred_index: int | None = None,
+    ) -> None:
+        devs = list_input_devices(refresh=refresh_audio)
+        self.st_mic.blockSignals(True)
+        self.st_mic.clear()
+        self.st_mic.addItem("По умолчанию (система)", ("", None))
+        selected_row = 0
+        for idx, name in devs:
+            self.st_mic.addItem(f"{name} [#{idx}]", (name, idx))
+            if preferred_name and name.lower() == preferred_name.lower():
+                selected_row = self.st_mic.count() - 1
+            elif not preferred_name and preferred_index is not None and idx == preferred_index:
+                selected_row = self.st_mic.count() - 1
+        self.st_mic.setCurrentIndex(selected_row)
+        self.st_mic.blockSignals(False)
+
+        resolved = resolve_input_device(preferred_name, preferred_index, devices=devs)
+        color = "#f87171" if not resolved.available else ("#fbbf24" if resolved.fallback_used else "#8b949e")
+        self.status_mic_lbl.setText(f"Микрофон: {resolved.message}")
+        self.status_mic_lbl.setStyleSheet(f"color: {color}; font-size: 12px;")
+        if not self.btn_mic_test.isChecked():
+            self.mic_test_lbl.setText(resolved.message)
+
+    def _on_mic_refresh_clicked(self) -> None:
+        data = self.st_mic.currentData() or ("", None)
+        pref_name, pref_idx = data
+        self.refresh_mic_list(refresh_audio=True, preferred_name=pref_name, preferred_index=pref_idx)
+        self.mic_refresh_requested.emit()
+
+    def _on_mic_test_clicked(self) -> None:
+        data = self.st_mic.currentData() or ("", None)
+        pref_name = str(data[0] or "")
+        self.mic_test_toggled.emit(pref_name)
+
+    def _save_settings(self) -> None:
+        mic_data = self.st_mic.currentData() or ("", None)
+        mic_name, mic_idx = str(mic_data[0] or ""), mic_data[1]
+        s = AppSettings(
+            llama_server_exe=self.st_llama_exe.text().strip(),
+            llm_model_path=self.st_llm_model.currentText().strip(),
+            llm_host=self.st_llm_host.text().strip() or "127.0.0.1",
+            llm_port=int(self.st_llm_port.value()),
+            llm_threads=int(self.st_llm_threads.value()),
+            llm_context=int(self.st_llm_ctx.value()),
+            llm_auto_start=self.st_llm_autostart.isChecked(),
+            asr_provider=self._settings.asr_provider,
+            asr_device=str(self.st_asr_device.currentData() or "cpu"),
+            parakeet_model_path=self.st_parakeet_model.text().strip(),
+            parakeet_cpu_dir=self._settings.parakeet_cpu_dir,
+            parakeet_cuda_dir=self._settings.parakeet_cuda_dir,
+            mpv_path=self.st_mpv_path.text().strip(),
+            hotkey=self.st_hotkey.text().strip() or "<alt>+<win>",
+            active_preset_id=self._settings.active_preset_id,
+            auto_paste=self.st_autopaste.isChecked(),
+            paste_delay_ms=int(self.st_paste_delay.value()),
+            show_overlay=self.st_show_overlay.isChecked(),
+            start_minimized=self.st_start_min.isChecked(),
+            mic_device=mic_idx,
+            mic_device_name=mic_name,
+        )
+        self.settings_saved.emit(s)

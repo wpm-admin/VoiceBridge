@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.log
+bin/
+data/
+models/
+*.gguf
+*.wav
+*.srt
+*.ass
+.env
+.env.*
+config.local.json

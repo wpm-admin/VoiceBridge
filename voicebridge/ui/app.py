@@ -1,0 +1,464 @@
+from __future__ import annotations
+
+import sys
+import threading
+from pathlib import Path
+
+import pyperclip
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+from .. import APP_NAME
+from ..asr.manager import ASRManager
+from ..audio import AudioRecorder, MicLevelTester, resolve_input_device
+from ..clipboard import copy_and_optionally_paste
+from ..config import (
+    TMP_DIR,
+    AppSettings,
+    DictionaryRule,
+    Preset,
+    load_dictionary,
+    load_presets,
+    load_settings,
+    save_dictionary,
+    save_presets,
+    save_settings,
+)
+from ..hotkey import GlobalHotkeyManager
+from ..llm_server import LLMServerManager, ServerStatus
+from ..pipeline import DictationPipeline
+from ..storage import HistoryEntry, HistoryStore
+from ..subtitles import process_media_file
+from .main_window import MainWindow
+from .overlay import FloatingOverlay
+from .theme import DARK_QSS
+
+
+def _make_tray_icon() -> QIcon:
+    pix = QPixmap(64, 64)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setBrush(QColor("#112122"))
+    p.setPen(QColor("#2dd4bf"))
+    p.drawRoundedRect(4, 4, 56, 56, 16, 16)
+    p.setBrush(QColor("#2dd4bf"))
+    p.setPen(Qt.PenStyle.NoPen)
+    bars = [(18, 22, 6, 20), (29, 14, 6, 36), (40, 24, 6, 16)]
+    for x, y, w, h in bars:
+        p.drawRoundedRect(x, y, w, h, 3, 3)
+    p.end()
+    return QIcon(pix)
+
+
+class _Bridge(QObject):
+    """Thread-safe signal bridge from background threads to the Qt UI thread."""
+
+    hotkey_fired = Signal()
+    mic_level = Signal(float)
+    mic_test_level = Signal(float)
+    server_status = Signal(object)  # ServerStatus
+    dictation_state = Signal(str, str)  # state, message
+    dictation_done = Signal(object)  # HistoryEntry
+    files_log = Signal(str)
+    files_progress = Signal(int, bool)
+    history_changed = Signal()
+
+
+class VoiceBridgeController:
+    def __init__(self, app: QApplication) -> None:
+        self.app = app
+        self.app.setQuitOnLastWindowClosed(False)
+        self.app.setStyleSheet(DARK_QSS)
+
+        self.settings = load_settings()
+        self.presets = load_presets()
+        self.rules = load_dictionary()
+        self.history = HistoryStore()
+        self.llm = LLMServerManager(self.settings)
+        self.asr = ASRManager(self.settings)
+        self.recorder = AudioRecorder()
+        self.mic_tester = MicLevelTester()
+        self.pipeline = DictationPipeline(self.asr, self.llm, self.history)
+        self.bridge = _Bridge()
+        self._busy_dictation = False
+        self._busy_files = False
+        self._last_text = ""
+
+        self.icon = _make_tray_icon()
+        self.app.setWindowIcon(self.icon)
+
+        self.window = MainWindow(self.settings, self.presets, self.rules)
+        self.window.setWindowIcon(self.icon)
+        self.overlay = FloatingOverlay()
+        self.overlay.set_presets(self.presets, self.settings.active_preset_id)
+
+        self.tray = QSystemTrayIcon(self.icon, self.app)
+        self.tray.setToolTip(APP_NAME)
+        self._build_tray_menu()
+        self.tray.activated.connect(self._on_tray_activated)
+        self.tray.show()
+
+        self.hotkey = GlobalHotkeyManager(on_trigger=self.bridge.hotkey_fired.emit)
+
+        self._connect_signals()
+        self.window.sync_history(self.history.list_entries())
+
+        if self.settings.show_overlay:
+            self.overlay.show()
+        if not self.settings.start_minimized:
+            self.window.show()
+
+        self._apply_hotkey()
+        self._startup_check_server()
+
+    def _build_tray_menu(self) -> None:
+        menu = QMenu()
+        menu.addAction("Открыть окно", self.show_main)
+        menu.addAction("Показать / скрыть оверлей", self.toggle_overlay)
+        menu.addAction("Старт / Стоп записи", self.toggle_record)
+        menu.addSeparator()
+        menu.addAction("Выход (полностью)", self.quit_app)
+        self.tray.setContextMenu(menu)
+
+    def _connect_signals(self) -> None:
+        self.bridge.hotkey_fired.connect(self.toggle_record)
+        self.bridge.mic_level.connect(self.overlay.set_level)
+        self.bridge.mic_test_level.connect(self.window.set_mic_test_level)
+        self.bridge.server_status.connect(self._on_server_status)
+        self.bridge.dictation_state.connect(self._on_dictation_state)
+        self.bridge.dictation_done.connect(self._on_dictation_done)
+        self.bridge.files_log.connect(self.window.append_files_log)
+        self.bridge.files_progress.connect(self.window.set_files_progress)
+        self.bridge.history_changed.connect(
+            lambda: self.window.sync_history(self.history.list_entries())
+        )
+
+        self.overlay.toggle_record.connect(self.toggle_record)
+        self.overlay.preset_selected.connect(self.select_preset)
+        self.overlay.open_main.connect(self.show_main)
+        self.overlay.copy_last.connect(self._copy_last)
+        self.overlay.hide_requested.connect(self.overlay.hide)
+        self.overlay.quit_requested.connect(self.quit_app)
+
+        self.window.toggle_record.connect(self.toggle_record)
+        self.window.server_check_requested.connect(self.check_server_async)
+        self.window.server_start_requested.connect(self.start_server_async)
+        self.window.server_stop_requested.connect(self.stop_server_async)
+        self.window.preset_selected.connect(self.select_preset)
+        self.window.settings_saved.connect(self._on_settings_saved)
+        self.window.presets_saved.connect(self._on_presets_saved)
+        self.window.dictionary_saved.connect(self._on_dictionary_saved)
+        self.window.history_rerun_requested.connect(self._rerun_history_async)
+        self.window.history_delete_requested.connect(self._delete_history)
+        self.window.history_clear_requested.connect(self._clear_history)
+        self.window.files_start_requested.connect(self._process_files_async)
+        self.window.copy_text_requested.connect(self._copy_text)
+        self.window.mic_test_toggled.connect(self.toggle_mic_test)
+        self.window.minimized_to_tray.connect(
+            lambda: self.tray.showMessage(
+                APP_NAME,
+                "Свёрнуто в трей. Хоткей и сервер продолжают работать.",
+                QSystemTrayIcon.MessageIcon.Information,
+                2500,
+            )
+        )
+
+    def _active_preset(self) -> Preset:
+        for p in self.presets:
+            if p.id == self.settings.active_preset_id:
+                return p
+        return self.presets[0]
+
+    def _find_preset(self, pid: str) -> Preset:
+        for p in self.presets:
+            if p.id == pid:
+                return p
+        return self._active_preset()
+
+    def _startup_check_server(self) -> None:
+        if self.settings.llm_auto_start:
+            self.start_server_async()
+        else:
+            self.check_server_async()
+
+    def check_server_async(self) -> None:
+        def job() -> None:
+            st = self.llm.refresh_status()
+            self.bridge.server_status.emit(st)
+
+        threading.Thread(target=job, daemon=True).start()
+
+    def start_server_async(self) -> None:
+        def job() -> None:
+            st = self.llm.ensure_started(on_status=self.bridge.server_status.emit)
+            self.bridge.server_status.emit(st)
+
+        threading.Thread(target=job, daemon=True).start()
+
+    def stop_server_async(self) -> None:
+        def job() -> None:
+            self.llm.shutdown_if_owned()
+            self.bridge.server_status.emit(self.llm.refresh_status())
+
+        threading.Thread(target=job, daemon=True).start()
+
+    def _on_server_status(self, st: ServerStatus) -> None:
+        self.window.update_server_status(st)
+
+    def _apply_hotkey(self) -> None:
+        try:
+            self.hotkey.start(self.settings.hotkey)
+        except Exception as exc:
+            self.bridge.dictation_state.emit("error", f"Ошибка хоткея: {exc}")
+
+    def toggle_mic_test(self, preferred_name: str = "") -> None:
+        if self.mic_tester.is_running:
+            self.mic_tester.stop()
+            self.window.set_mic_test_state(False, "Тест остановлен.")
+            return
+        if self.recorder.is_recording:
+            self.window.set_mic_test_state(False, "Сначала остановите запись диктовки.")
+            return
+        resolved = resolve_input_device(preferred_name, None)
+        if not resolved.available:
+            self.window.set_mic_test_state(False, resolved.message)
+            return
+        try:
+            self.mic_tester.start(
+                device=resolved.device_index,
+                on_level=self.bridge.mic_test_level.emit,
+            )
+            self.window.set_mic_test_state(
+                True, f"Слушаю «{resolved.display_name}» — скажите пару слов…"
+            )
+        except Exception as exc:
+            self.window.set_mic_test_state(False, f"Ошибка теста микрофона: {exc}")
+
+    def toggle_record(self) -> None:
+        if self._busy_dictation:
+            return
+        if not self.recorder.is_recording:
+            if self.mic_tester.is_running:
+                self.mic_tester.stop()
+                self.window.set_mic_test_state(False)
+            resolved = resolve_input_device(
+                self.settings.mic_device_name,
+                self.settings.mic_device,
+            )
+            if not resolved.available:
+                self.bridge.dictation_state.emit("error", resolved.message)
+                return
+            try:
+                self.recorder.start(
+                    device=resolved.device_index,
+                    on_level=self.bridge.mic_level.emit,
+                )
+                msg = (
+                    f"Запись ({resolved.display_name})… нажмите хоткей ещё раз"
+                    if not resolved.fallback_used
+                    else f"Запись (резерв: {resolved.display_name})…"
+                )
+                self.bridge.dictation_state.emit("recording", msg)
+            except Exception as exc:
+                self.bridge.dictation_state.emit("error", f"Ошибка микрофона: {exc}")
+            return
+
+        # Stop recording and process in background
+        self._busy_dictation = True
+        TMP_DIR.mkdir(parents=True, exist_ok=True)
+        wav_path = TMP_DIR / "_vb_dictation.wav"
+        dur = self.recorder.stop_to_wav(wav_path)
+        if dur < 0.25:
+            self._busy_dictation = False
+            self.bridge.dictation_state.emit("idle", "Слишком короткая запись.")
+            return
+
+        preset = self._active_preset()
+        rules = list(self.rules)
+
+        def job() -> None:
+            try:
+                res = self.pipeline.process_wav(
+                    wav_path,
+                    preset,
+                    rules,
+                    on_stage=lambda stage: self.bridge.dictation_state.emit(stage, ""),
+                )
+                copy_and_optionally_paste(
+                    res.entry.final_text,
+                    auto_paste=self.settings.auto_paste,
+                    delay_ms=self.settings.paste_delay_ms,
+                )
+                self.bridge.dictation_done.emit(res.entry)
+            except Exception as exc:
+                self.bridge.dictation_state.emit("error", f"Ошибка: {exc}")
+            finally:
+                self._busy_dictation = False
+                if wav_path.exists():
+                    try:
+                        wav_path.unlink()
+                    except OSError:
+                        pass
+
+        threading.Thread(target=job, daemon=True).start()
+
+    def _on_dictation_state(self, state: str, message: str) -> None:
+        self.overlay.set_state(state, message)
+        self.window.set_dictation_state(state, message)
+
+    def _on_dictation_done(self, entry: HistoryEntry) -> None:
+        self._last_text = entry.final_text
+        self.window.set_last_result(entry)
+        self.overlay.set_state("done", entry.final_text[:120])
+        self.window.set_dictation_state("idle", "Готово (в буфере обмена).")
+        self.bridge.history_changed.emit()
+
+    def select_preset(self, pid: str) -> None:
+        self.settings.active_preset_id = pid
+        save_settings(self.settings)
+        self.overlay.set_presets(self.presets, pid)
+        self.window.sync_presets(self.presets, pid)
+
+    def _on_settings_saved(self, s: AppSettings) -> None:
+        self.settings = s
+        save_settings(s)
+        self.llm.update_settings(s)
+        self.asr.update_settings(s)
+        self.window.sync_settings(s)
+        self._apply_hotkey()
+        if s.show_overlay:
+            self.overlay.show()
+        else:
+            self.overlay.hide()
+        self.check_server_async()
+
+    def _on_presets_saved(self, presets: list[Preset]) -> None:
+        self.presets = presets
+        save_presets(presets)
+        if not any(p.id == self.settings.active_preset_id for p in presets):
+            self.settings.active_preset_id = presets[0].id
+            save_settings(self.settings)
+        self.overlay.set_presets(presets, self.settings.active_preset_id)
+        self.window.sync_presets(presets, self.settings.active_preset_id)
+
+    def _on_dictionary_saved(self, rules: list[DictionaryRule]) -> None:
+        self.rules = rules
+        save_dictionary(rules)
+        self.window.sync_dictionary(rules)
+
+    def _rerun_history_async(self, entry_id: int, preset_id: str) -> None:
+        entry = self.history.get(entry_id)
+        if not entry:
+            return
+        preset = self._find_preset(preset_id)
+        rules = list(self.rules)
+
+        def job() -> None:
+            try:
+                self.bridge.dictation_state.emit("translating", "Повторный перевод записи…")
+                res = self.pipeline.rerun_text(entry, preset, rules, save_as_new=False)
+                self._last_text = res.entry.final_text
+                self.bridge.history_changed.emit()
+                self.bridge.dictation_done.emit(res.entry)
+            except Exception as exc:
+                self.bridge.dictation_state.emit("error", f"Ошибка перевода: {exc}")
+
+        threading.Thread(target=job, daemon=True).start()
+
+    def _delete_history(self, ids: list[int]) -> None:
+        self.history.delete_many(ids)
+        self.bridge.history_changed.emit()
+
+    def _clear_history(self) -> None:
+        self.history.clear_all()
+        self.bridge.history_changed.emit()
+
+    def _process_files_async(
+        self,
+        paths: list[str],
+        preset_id: str,
+        out_dir_str: str,
+        write_ass: bool,
+        write_txt: bool,
+    ) -> None:
+        if self._busy_files:
+            return
+        self._busy_files = True
+        preset = self._find_preset(preset_id)
+        rules = list(self.rules)
+
+        def job() -> None:
+            total = len(paths)
+            try:
+                self.bridge.files_progress.emit(0, True)
+                for idx, raw_p in enumerate(paths, start=1):
+                    mp = Path(raw_p)
+                    out_dir = Path(out_dir_str) if out_dir_str else mp.parent
+                    self.bridge.files_log.emit(f"[{idx}/{total}] {mp.name}")
+                    process_media_file(
+                        mp,
+                        asr=self.asr,
+                        llm=self.llm,
+                        preset=preset,
+                        rules=rules,
+                        output_dir=out_dir,
+                        mpv_path=self.settings.mpv_path,
+                        write_ass=write_ass,
+                        write_txt=write_txt,
+                        on_log=self.bridge.files_log.emit,
+                    )
+                    self.bridge.files_progress.emit(int(idx * 100 / total), True)
+                self.bridge.files_log.emit("Готово.")
+            except Exception as exc:
+                self.bridge.files_log.emit(f"ОШИБКА: {exc}")
+            finally:
+                self._busy_files = False
+                self.bridge.files_progress.emit(100 if total else 0, False)
+
+        threading.Thread(target=job, daemon=True).start()
+
+    def _copy_last(self) -> None:
+        if self._last_text:
+            self._copy_text(self._last_text)
+
+    def _copy_text(self, text: str) -> None:
+        if text:
+            pyperclip.copy(text)
+
+    def show_main(self) -> None:
+        self.window.showNormal()
+        self.window.raise_()
+        self.window.activateWindow()
+
+    def toggle_overlay(self) -> None:
+        if self.overlay.isVisible():
+            self.overlay.hide()
+        else:
+            self.overlay.show()
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
+            self.show_main()
+
+    def quit_app(self) -> None:
+        self.hotkey.stop()
+        if self.mic_tester.is_running:
+            self.mic_tester.stop()
+        if self.recorder.is_recording:
+            self.recorder.stop_to_wav(TMP_DIR / "_vb_cancel.wav")
+        self.asr.close()
+        self.llm.shutdown_if_owned()
+        self.overlay.hide()
+        self.tray.hide()
+        self.window.allow_real_close()
+        self.window.close()
+        self.app.quit()
+
+
+def main() -> int:
+    app = QApplication(sys.argv)
+    controller = VoiceBridgeController(app)
+    app.aboutToQuit.connect(controller.llm.shutdown_if_owned)
+    return app.exec()
