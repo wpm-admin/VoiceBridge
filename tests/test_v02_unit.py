@@ -422,5 +422,30 @@ class TestClipboardAutoPaste(unittest.TestCase):
             self.assertFalse(clipboard.copy_and_optionally_paste("", auto_paste=True, delay_ms=0))
 
 
+class TestSingleInstanceGuard(unittest.TestCase):
+    def test_second_instance_activates_first(self) -> None:
+        import uuid
+
+        try:
+            from PySide6.QtCore import QCoreApplication
+            from voicebridge.ui.single_instance import SingleInstanceGuard
+        except ImportError:
+            self.skipTest("PySide6 not available")
+
+        app = QCoreApplication.instance() or QCoreApplication([])
+        key = f"vb-test-{uuid.uuid4().hex}"
+        activated = []
+        primary = SingleInstanceGuard(key, on_activate=lambda: activated.append(True))
+        secondary = SingleInstanceGuard(key)
+        try:
+            self.assertTrue(primary.listen())
+            self.assertTrue(secondary.try_notify_existing(timeout_ms=500))
+            for _ in range(10):
+                app.processEvents()
+            self.assertEqual(activated, [True])
+        finally:
+            primary.close()
+
+
 if __name__ == "__main__":
     unittest.main()

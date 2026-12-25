@@ -36,6 +36,7 @@ from ..storage import HistoryEntry, HistoryStore
 from ..subtitles import process_media_file
 from .main_window import MainWindow
 from .overlay import FloatingOverlay
+from .single_instance import SingleInstanceGuard
 from .theme import build_qss
 
 
@@ -539,7 +540,10 @@ class VoiceBridgeController:
             self.overlay.show()
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
-        if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
             self.show_main()
 
     def quit_app(self) -> None:
@@ -561,6 +565,12 @@ def main() -> int:
     _set_windows_app_id()
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    guard = SingleInstanceGuard()
+    if guard.try_notify_existing():
+        return 0
     controller = VoiceBridgeController(app)
+    guard._on_activate = controller.show_main
+    guard.listen()
+    app.aboutToQuit.connect(guard.close)
     app.aboutToQuit.connect(controller.llm.shutdown_if_owned)
     return app.exec()
