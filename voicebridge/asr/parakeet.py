@@ -13,11 +13,13 @@ from .base import ASRResult, WordTimestamp
 
 
 class ParakeetProvider:
-    """Wrapper over FluidVoice's parakeet.dll (Parakeet TDT v3).
+    """Wrapper over parakeet.cpp's parakeet.dll (Parakeet TDT v3).
 
     Runs on CPU by default (0 MiB VRAM); CUDA can be selected in Settings.
+    Note: Parakeet TDT v3 always auto-detects language (no forced-language API).
     """
 
+    supports_forced_language = False
     supported_languages = (
         "auto",
         "ru",
@@ -90,7 +92,6 @@ class ParakeetProvider:
 
         with self._lock:
             assert self._dll is not None and self._ctx is not None
-            # Parakeet C API handles ASCII filenames most reliably across Windows locales.
             use_path = wav_path
             cleanup_tmp = False
             try:

@@ -6,70 +6,129 @@ from pathlib import Path
 from ..config import AppSettings
 from .base import ASRProvider, ASRResult
 from .parakeet import ParakeetProvider
+from .sherpa import SherpaOnnxProvider
+from .whisper_cpp import WhisperCppProvider
 
 
 class ASRManager:
-    """Registry and lazy loader for speech-to-text providers.
+    """Registry, lazy loader, and smart router for ASR providers.
 
-    Currently ships with FluidVoice's Parakeet TDT v3 (CPU default / CUDA optional).
-    Designed so GigaAM v3 (RU) and Whisper (JA/ZH/FR/DE) can plug in without UI changes.
+    In `asr_provider='auto'` mode:
+    - `language == 'auto'`: prefers fast Parakeet (sherpa-onnx if installed, else FluidVoice parakeet.dll).
+    - explicit language (e.g. 'it', 'ru', 'en', 'ja', 'zh'): routes to a provider that
+      supports forced language (`whisper_cpp` or `sherpa_onnx` Whisper) when configured,
+      and gracefully falls back to `parakeet` otherwise.
     """
 
     def __init__(self, settings: AppSettings) -> None:
         self.settings = settings
         self._lock = threading.Lock()
-        self._provider: ASRProvider | None = None
-        self._key: tuple[str, str, str, str] | None = None
+        self._providers: dict[str, ASRProvider] = {}
+        self._keys: dict[str, tuple] = {}
 
     def update_settings(self, settings: AppSettings) -> None:
         with self._lock:
             self.settings = settings
 
-    def _build_key(self, settings: AppSettings) -> tuple[str, str, str, str]:
-        runtime_dir = (
-            settings.parakeet_cuda_dir
-            if settings.asr_device == "cuda"
-            else settings.parakeet_cpu_dir
-        )
-        return (
-            settings.asr_provider,
-            settings.asr_device,
-            settings.parakeet_model_path,
-            runtime_dir,
+    def _has_whisper_cpp(self, s: AppSettings) -> bool:
+        return Path(s.whisper_cli_exe).exists() and Path(s.whisper_model_path).exists()
+
+    def _has_sherpa_parakeet(self, s: AppSettings) -> bool:
+        return Path(s.sherpa_parakeet_dir).exists()
+
+    def _has_sherpa_whisper(self, s: AppSettings) -> bool:
+        return Path(s.sherpa_whisper_dir).exists()
+
+    def resolve_provider_id(self, language: str = "auto") -> str:
+        """Determine which ASR provider ID should handle the requested language."""
+        s = self.settings
+        configured = (s.asr_provider or "auto").strip().lower()
+        if configured != "auto":
+            return configured
+
+        lang = (language or "auto").strip().lower()
+        if lang != "auto":
+            if self._has_whisper_cpp(s):
+                return "whisper_cpp"
+            if self._has_sherpa_whisper(s):
+                return "sherpa_onnx"
+            # Fallback to parakeet (caller/UI can warn that forced language isn't supported)
+            return "sherpa_onnx" if self._has_sherpa_parakeet(s) else "parakeet"
+
+        if self._has_sherpa_parakeet(s):
+            return "sherpa_onnx"
+        return "parakeet"
+
+    def supports_forced_language(self) -> bool:
+        s = self.settings
+        configured = (s.asr_provider or "auto").strip().lower()
+        if configured == "whisper_cpp":
+            return True
+        if configured == "sherpa_onnx":
+            return self._has_sherpa_whisper(s)
+        if configured == "parakeet":
+            return False
+        return self._has_whisper_cpp(s) or self._has_sherpa_whisper(s)
+
+    def _build_key(self, provider_id: str, s: AppSettings) -> tuple:
+        if provider_id == "parakeet":
+            runtime_dir = s.parakeet_cuda_dir if s.asr_device == "cuda" else s.parakeet_cpu_dir
+            return (provider_id, s.asr_device, s.parakeet_model_path, runtime_dir)
+        if provider_id == "sherpa_onnx":
+            return (provider_id, s.sherpa_parakeet_dir, s.sherpa_whisper_dir)
+        if provider_id == "whisper_cpp":
+            return (provider_id, s.asr_device, s.whisper_cli_exe, s.whisper_model_path)
+        return (provider_id,)
+
+    def _create_provider(self, provider_id: str, s: AppSettings) -> ASRProvider:
+        if provider_id == "parakeet":
+            runtime_dir = s.parakeet_cuda_dir if s.asr_device == "cuda" else s.parakeet_cpu_dir
+            return ParakeetProvider(
+                model_path=Path(s.parakeet_model_path),
+                runtime_dir=Path(runtime_dir),
+                device=s.asr_device,
+            )
+        if provider_id == "sherpa_onnx":
+            return SherpaOnnxProvider(
+                parakeet_dir=Path(s.sherpa_parakeet_dir) if s.sherpa_parakeet_dir else None,
+                whisper_dir=Path(s.sherpa_whisper_dir) if s.sherpa_whisper_dir else None,
+            )
+        if provider_id == "whisper_cpp":
+            backend = "cpu" if s.asr_device == "cpu" else "vulkan"
+            return WhisperCppProvider(
+                cli_exe=Path(s.whisper_cli_exe),
+                model_path=Path(s.whisper_model_path),
+                backend=backend,
+            )
+        raise NotImplementedError(
+            f"ASR-провайдер '{provider_id}' пока не подключён. "
+            "Доступные: 'auto', 'parakeet', 'sherpa_onnx', 'whisper_cpp'."
         )
 
-    def get_provider(self) -> ASRProvider:
+    def get_provider(self, language: str = "auto") -> ASRProvider:
         with self._lock:
-            key = self._build_key(self.settings)
-            if self._provider is not None and self._key == key:
-                return self._provider
-
-            if self._provider is not None:
-                self._provider.close()
-                self._provider = None
-
-            provider_id, device, model_path, runtime_dir = key
-            if provider_id == "parakeet":
-                self._provider = ParakeetProvider(
-                    model_path=Path(model_path),
-                    runtime_dir=Path(runtime_dir),
-                    device=device,
-                )
-            else:
-                # Future extension point: gigaam / whisper
-                raise NotImplementedError(
-                    f"ASR-провайдер '{provider_id}' пока не подключён. Выберите 'parakeet'."
-                )
-            self._key = key
-            return self._provider
+            provider_id = self.resolve_provider_id(language)
+            key = self._build_key(provider_id, self.settings)
+            existing = self._providers.get(provider_id)
+            if existing is not None and self._keys.get(provider_id) == key:
+                return existing
+            if existing is not None:
+                existing.close()
+            prov = self._create_provider(provider_id, self.settings)
+            self._providers[provider_id] = prov
+            self._keys[provider_id] = key
+            return prov
 
     def transcribe_wav(self, wav_path: Path, language: str = "auto") -> ASRResult:
-        provider = self.get_provider()
+        provider = self.get_provider(language=language)
         return provider.transcribe_wav(wav_path, language=language)
 
     def close(self) -> None:
         with self._lock:
-            if self._provider is not None:
-                self._provider.close()
-                self._provider = None
-                self._key = None
+            for prov in self._providers.values():
+                try:
+                    prov.close()
+                except Exception:
+                    pass
+            self._providers.clear()
+            self._keys.clear()

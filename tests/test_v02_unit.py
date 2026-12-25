@@ -1,0 +1,349 @@
+from __future__ import annotations
+
+import importlib
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from voicebridge.asr.base import ASRResult, WordTimestamp
+from voicebridge.config import AppSettings, DictionaryRule, Preset
+
+
+class TestTextCleanup(unittest.TestCase):
+    def test_strips_ru_en_it_fillers_and_preserves_real_words(self) -> None:
+        from voicebridge.text_cleanup import clean_fillers
+
+        self.assertEqual(
+            clean_fillers("Ээ, ну привет , эмм как дела хм?"),
+            "Привет, как дела?",
+        )
+        self.assertEqual(
+            clean_fillers("Um, so uh basically erm we ship this."),
+            "So basically we ship this.",
+        )
+        self.assertEqual(
+            clean_fillers("Ehm, ciao allora eh come va?"),
+            "Ciao allora come va?",
+        )
+        # Real words must NOT be mangled
+        real = "Экономика, белый, меню, метафора, umbrella, immer, итальянский."
+        self.assertEqual(clean_fillers(real), real)
+
+    def test_preserves_code_identifiers_and_paths(self) -> None:
+        from voicebridge.text_cleanup import clean_fillers
+
+        s = r"Ээ открой C:\VoiceBridge\voicebridge\config.py и проверь user_id."
+        self.assertEqual(
+            clean_fillers(s),
+            r"Открой C:\VoiceBridge\voicebridge\config.py и проверь user_id.",
+        )
+
+    def test_collapses_simple_stutters(self) -> None:
+        from voicebridge.text_cleanup import clean_fillers
+
+        self.assertEqual(clean_fillers("Это это тест тест."), "Это тест.")
+        self.assertEqual(clean_fillers("We we need to deploy."), "We need to deploy.")
+
+
+class TestNetGuard(unittest.TestCase):
+    def test_local_only_allows_private_and_blocks_public(self) -> None:
+        from voicebridge.net_guard import NetGuardError, assert_url_allowed, is_allowed_url
+
+        self.assertTrue(is_allowed_url("http://127.0.0.1:18080/v1/models", local_only=True))
+        self.assertTrue(is_allowed_url("http://localhost:11434/v1", local_only=True))
+        self.assertTrue(is_allowed_url("http://[::1]:18080/v1", local_only=True))
+        self.assertTrue(is_allowed_url("http://192.168.1.50:8080/v1", local_only=True))
+        self.assertTrue(is_allowed_url("http://10.0.0.5:8080/v1", local_only=True))
+        self.assertTrue(is_allowed_url("http://169.254.1.2:8080/v1", local_only=True))
+
+        self.assertFalse(is_allowed_url("https://api.openai.com/v1/chat/completions", local_only=True))
+        self.assertFalse(is_allowed_url("http://8.8.8.8:8080/v1", local_only=True))
+        with self.assertRaises(NetGuardError):
+            assert_url_allowed("https://api.openai.com/v1", local_only=True)
+
+        self.assertTrue(is_allowed_url("https://api.openai.com/v1", local_only=False))
+
+
+class TestAudioBase(unittest.TestCase):
+    def test_no_mic_error_detection(self) -> None:
+        from voicebridge.audio_base import is_no_mic_error
+
+        self.assertTrue(is_no_mic_error("Error opening InputStream: Invalid device [PaErrorCode -9996]"))
+        self.assertTrue(is_no_mic_error("PaErrorCode -9986"))
+        self.assertTrue(is_no_mic_error("PaErrorCode -9999"))
+        self.assertTrue(is_no_mic_error("device ID out of range for your system"))
+        self.assertTrue(is_no_mic_error("Undefined external error"))
+        self.assertTrue(is_no_mic_error("No Default Input Device Available"))
+        self.assertFalse(is_no_mic_error("Permission denied on wav file"))
+
+    def test_deduplicate_prefers_wasapi_over_directsound_and_mme(self) -> None:
+        from voicebridge.audio_base import deduplicate_input_devices
+
+        raw = [
+            (0, "Microsoft Sound Mapper - Input", "MME"),
+            (1, "Microphone (Blue Yeti)", "MME"),
+            (5, "Microphone (Blue Yeti)", "Windows DirectSound"),
+            (9, "Microphone (Blue Yeti)", "Windows WASAPI"),
+            (12, "Microphone (Blue Yeti)", "Windows WDM-KS"),
+            (14, "Headset Mic (Jabra)", "MME"),
+        ]
+        deduped = deduplicate_input_devices(raw)
+        by_name = {name: (idx, api) for idx, name, api in deduped}
+        self.assertEqual(by_name["Microphone (Blue Yeti)"], (9, "Windows WASAPI"))
+        self.assertEqual(by_name["Headset Mic (Jabra)"], (14, "MME"))
+        self.assertEqual(len(deduped), 3)
+
+    def test_crash_tracker_resets_after_two_consecutive_failures(self) -> None:
+        from voicebridge.audio_base import CrashTracker
+
+        with tempfile.TemporaryDirectory() as td:
+            tracker = CrashTracker(Path(td) / "mic_crash.json")
+            self.assertFalse(tracker.record_failure("USB Yeti"))
+            self.assertTrue(tracker.record_failure("USB Yeti"))
+            # Reset after reporting so it doesn't loop forever
+            tracker.record_success()
+            self.assertFalse(tracker.record_failure("USB Yeti"))
+
+    def test_log_dedup_suppresses_repeats(self) -> None:
+        from voicebridge.audio_base import LogDedup
+
+        dedup = LogDedup()
+        self.assertTrue(dedup.should_log("no mic"))
+        self.assertFalse(dedup.should_log("no mic"))
+        self.assertTrue(dedup.should_log("recovered"))
+        self.assertTrue(dedup.should_log("no mic"))
+
+
+class TestConfigAndModes(unittest.TestCase):
+    def test_italian_supported_and_mode_config_labels(self) -> None:
+        from voicebridge.config import SUPPORTED_LANGUAGES, ModeConfig
+
+        self.assertIn("it", SUPPORTED_LANGUAGES)
+        self.assertIn("ru", SUPPORTED_LANGUAGES)
+        self.assertIn("en", SUPPORTED_LANGUAGES)
+
+        m_same = ModeConfig(source_lang="ru", translate_enabled=False, target_lang="en", cleanup_enabled=True)
+        self.assertEqual(m_same.effective_target_lang, "same")
+        self.assertEqual(m_same.hud_label(), "RU · чист.")
+
+        m_raw = ModeConfig(source_lang="auto", translate_enabled=False, target_lang="it", cleanup_enabled=False)
+        self.assertEqual(m_raw.effective_target_lang, "same")
+        self.assertEqual(m_raw.hud_label(), "Auto")
+
+        m_tr = ModeConfig(source_lang="ru", translate_enabled=True, target_lang="it", cleanup_enabled=True)
+        self.assertEqual(m_tr.effective_target_lang, "it")
+        self.assertEqual(m_tr.hud_label(), "RU → IT")
+
+    def test_env_path_overrides(self) -> None:
+        import voicebridge.config as cfg
+
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = str(Path(td) / "d")
+            models_dir = str(Path(td) / "m")
+            tmp_dir = str(Path(td) / "t")
+            with patch.dict(
+                os.environ,
+                {
+                    "VOICEBRIDGE_DATA_DIR": data_dir,
+                    "VOICEBRIDGE_MODELS_DIR": models_dir,
+                    "VOICEBRIDGE_TMP_DIR": tmp_dir,
+                },
+                clear=False,
+            ):
+                importlib.reload(cfg)
+                self.assertEqual(cfg.DATA_DIR, Path(data_dir))
+                self.assertEqual(cfg.MODELS_DIR, Path(models_dir))
+                self.assertEqual(cfg.TMP_DIR, Path(tmp_dir))
+        importlib.reload(cfg)
+
+
+class TestTextProcessorAndHYMT(unittest.TestCase):
+    def test_model_kind_detection(self) -> None:
+        from voicebridge.text_processor import detect_model_kind
+
+        self.assertEqual(detect_model_kind("HY-MT1.5-1.8B-Q8_0.gguf"), "mt")
+        self.assertEqual(detect_model_kind("translategemma-4b-it.Q4_K_M.gguf"), "mt")
+        self.assertEqual(detect_model_kind("Qwen2.5-3B-Instruct-Q4_K_M.gguf"), "instruct")
+        self.assertEqual(detect_model_kind("HY-MT1.5-1.8B-Q8_0.gguf", override="instruct"), "instruct")
+
+    def test_native_hymt_prompt_for_translation(self) -> None:
+        from voicebridge.text_processor import build_hymt_messages
+
+        msgs = build_hymt_messages("Привет, мир!", target_lang="it")
+        self.assertEqual(len(msgs), 1)
+        self.assertEqual(msgs[0]["role"], "user")
+        self.assertIn("Italian", msgs[0]["content"])
+        self.assertIn("Привет, мир!", msgs[0]["content"])
+        self.assertNotIn("cleanup editor", msgs[0]["content"].lower())
+
+        msgs_zh = build_hymt_messages("Hello world", target_lang="zh")
+        self.assertEqual(msgs_zh[0]["role"], "user")
+        self.assertIn("Hello world", msgs_zh[0]["content"])
+
+    def test_clean_ru_with_hymt_never_calls_llm(self) -> None:
+        """Regression for screenshot bug: 'Очистка RU' translated RU -> EN on HY-MT1.5."""
+        from voicebridge.config import ModeConfig
+        from voicebridge.text_processor import LocalLlamaProcessor
+
+        fake_llm = MagicMock()
+        fake_llm.settings = AppSettings(llm_model_path="HY-MT1.5-1.8B-Q8_0.gguf")
+        proc = LocalLlamaProcessor(fake_llm)
+        mode = ModeConfig(source_lang="ru", translate_enabled=False, target_lang="en", cleanup_enabled=True)
+        out, model_used = proc.process("Ээ, ну привет , мир!", mode, [])
+        self.assertEqual(out, "Привет, мир!")
+        self.assertEqual(model_used, "")
+        fake_llm.ensure_started.assert_not_called()
+        fake_llm.chat_complete.assert_not_called()
+
+    def test_translation_runs_regex_cleanup_before_mt(self) -> None:
+        from voicebridge.config import ModeConfig
+        from voicebridge.text_processor import LocalLlamaProcessor
+
+        fake_llm = MagicMock()
+        fake_llm.settings = AppSettings(llm_model_path="HY-MT1.5-1.8B-Q8_0.gguf")
+        fake_status = MagicMock(state="ready_owned", active_model="HY-MT1.5-1.8B-Q8_0", message="")
+        fake_llm.ensure_started.return_value = fake_status
+        fake_llm.chat_complete.return_value = "Ciao mondo!"
+        proc = LocalLlamaProcessor(fake_llm)
+        mode = ModeConfig(source_lang="ru", translate_enabled=True, target_lang="it", cleanup_enabled=True)
+        out, model_used = proc.process("Ээ, привет эмм мир!", mode, [])
+        self.assertEqual(out, "Ciao mondo!")
+        self.assertEqual(model_used, "HY-MT1.5-1.8B-Q8_0")
+        sent_messages = fake_llm.chat_complete.call_args.args[0]
+        self.assertNotIn("эмм", sent_messages[0]["content"].lower())
+        self.assertIn("Italian", sent_messages[0]["content"])
+
+    def test_openai_compat_blocked_by_local_only(self) -> None:
+        from voicebridge.config import ModeConfig
+        from voicebridge.net_guard import NetGuardError
+        from voicebridge.text_processor import OpenAICompatProcessor
+
+        proc = OpenAICompatProcessor(
+            base_url="https://api.openai.com/v1",
+            model="gpt-4o-mini",
+            local_only=True,
+        )
+        mode = ModeConfig(source_lang="ru", translate_enabled=True, target_lang="en", cleanup_enabled=True)
+        with self.assertRaises(NetGuardError):
+            proc.process("Привет", mode, [])
+
+    def test_regex_cleanup_processor(self) -> None:
+        from voicebridge.config import ModeConfig
+        from voicebridge.text_processor import RegexCleanupProcessor
+
+        proc = RegexCleanupProcessor()
+        mode = ModeConfig(source_lang="en", translate_enabled=False, target_lang="ru", cleanup_enabled=True)
+        out, model = proc.process("Um, hello uh world!", mode, [])
+        self.assertEqual(out, "Hello world!")
+        self.assertEqual(model, "")
+
+
+class TestLLMServerConfig(unittest.TestCase):
+    def test_build_command_cpu_vs_vulkan(self) -> None:
+        from voicebridge.llm_server import LLMServerManager
+
+        cpu_mgr = LLMServerManager(AppSettings(llm_backend="cpu"))
+        cpu_cmd, cpu_env = cpu_mgr.build_launch_spec(Path("llama-server.exe"), Path("model.gguf"))
+        self.assertEqual(cpu_cmd[cpu_cmd.index("-ngl") + 1], "0")
+        self.assertEqual(cpu_env.get("CUDA_VISIBLE_DEVICES"), "-1")
+
+        vk_mgr = LLMServerManager(AppSettings(llm_backend="vulkan"))
+        vk_cmd, vk_env = vk_mgr.build_launch_spec(Path("llama-server.exe"), Path("model.gguf"))
+        self.assertEqual(vk_cmd[vk_cmd.index("-ngl") + 1], "99")
+        self.assertNotIn("CUDA_VISIBLE_DEVICES", vk_env)
+
+    def test_display_name_is_honest(self) -> None:
+        from voicebridge.llm_server import LLMServerManager
+
+        m_cpu = LLMServerManager(
+            AppSettings(llama_server_exe=r"C:\VoiceBridge\bin\llama-cpu\llama-server.exe", llm_backend="cpu")
+        )
+        self.assertNotIn("ik_llama.cpp", m_cpu.backend_label())
+        self.assertIn("CPU", m_cpu.backend_label())
+        self.assertIn("0 VRAM", m_cpu.backend_label())
+
+        m_vk = LLMServerManager(
+            AppSettings(llama_server_exe=r"C:\VoiceBridge\bin\llama-vk\llama-server.exe", llm_backend="vulkan")
+        )
+        self.assertIn("Vulkan", m_vk.backend_label())
+
+
+class TestASRAdaptersAndRouter(unittest.TestCase):
+    def test_parakeet_declares_no_forced_language(self) -> None:
+        from voicebridge.asr.parakeet import ParakeetProvider
+
+        p = ParakeetProvider(Path("m.gguf"), Path("r"))
+        self.assertFalse(p.supports_forced_language)
+        self.assertIn("it", p.supported_languages)
+
+    def test_sherpa_onnx_auto_vs_forced_language_plan(self) -> None:
+        from voicebridge.asr.sherpa import SherpaOnnxProvider
+
+        with tempfile.TemporaryDirectory() as td:
+            p_dir = Path(td) / "parakeet"
+            w_dir = Path(td) / "whisper"
+            p_dir.mkdir()
+            w_dir.mkdir()
+            prov = SherpaOnnxProvider(parakeet_dir=p_dir, whisper_dir=w_dir)
+            self.assertTrue(prov.supports_forced_language)
+            self.assertEqual(prov.select_engine_kind("auto"), "parakeet")
+            self.assertEqual(prov.select_engine_kind("it"), "whisper")
+            self.assertEqual(prov.select_engine_kind("ja"), "whisper")
+            self.assertEqual(prov.select_engine_kind("zh"), "whisper")
+
+    def test_whisper_cpp_command_and_json_parser(self) -> None:
+        from voicebridge.asr.whisper_cpp import WhisperCppProvider, parse_whisper_json
+
+        prov = WhisperCppProvider(Path("whisper-cli.exe"), Path("ggml-large-v3-turbo-q5_0.bin"), backend="vulkan")
+        self.assertTrue(prov.supports_forced_language)
+        cmd = prov.build_command(Path("audio.wav"), language="it", out_prefix=Path("out"))
+        self.assertIn("-l", cmd)
+        self.assertEqual(cmd[cmd.index("-l") + 1], "it")
+        self.assertIn("-oj", cmd)
+
+        payload = {
+            "result": {"language": "it"},
+            "transcription": [
+                {"timestamps": {"from": "00:00:00,000", "to": "00:00:01,500"}, "text": " Ciao mondo!"},
+                {"timestamps": {"from": "00:00:01,600", "to": "00:00:02,800"}, "text": " Come va?"},
+            ],
+        }
+        res = parse_whisper_json(payload, model_name="Whisper (Vulkan)", duration_sec=2.8)
+        self.assertEqual(res.text, "Ciao mondo! Come va?")
+        self.assertEqual(res.language, "it")
+        self.assertEqual(len(res.words), 2)
+        self.assertAlmostEqual(res.words[1].start, 1.6, places=2)
+
+    def test_asr_manager_routes_explicit_language(self) -> None:
+        from voicebridge.asr.manager import ASRManager
+
+        with tempfile.TemporaryDirectory() as td:
+            w_exe = Path(td) / "whisper-cli.exe"
+            w_model = Path(td) / "ggml-turbo.bin"
+            w_exe.write_bytes(b"exe")
+            w_model.write_bytes(b"model")
+            settings = AppSettings(
+                asr_provider="auto",
+                whisper_cli_exe=str(w_exe),
+                whisper_model_path=str(w_model),
+            )
+            mgr = ASRManager(settings)
+            chosen_it = mgr.resolve_provider_id("it")
+            self.assertEqual(chosen_it, "whisper_cpp")
+            chosen_auto = mgr.resolve_provider_id("auto")
+            self.assertEqual(chosen_auto, "parakeet")
+
+
+class TestTTSSeam(unittest.TestCase):
+    def test_tts_provider_protocol_contract(self) -> None:
+        from voicebridge.tts_base import TTSProvider, TTSResultChunk
+
+        chunk = TTSResultChunk(sample_rate=22050, pcm_s16le=b"\x00\x00")
+        self.assertEqual(chunk.sample_rate, 22050)
+        self.assertTrue(hasattr(TTSProvider, "synth"))
+
+
+if __name__ == "__main__":
+    unittest.main()

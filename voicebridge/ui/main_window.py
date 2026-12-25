@@ -40,12 +40,14 @@ from ..config import (
     SUPPORTED_LANGUAGES,
     AppSettings,
     DictionaryRule,
+    ModeConfig,
     Preset,
     default_presets,
 )
 from ..dictionary import apply_dictionary, export_dictionary_json, import_dictionary_json
 from ..llm_server import ServerStatus
 from ..storage import HistoryEntry
+from ..text_processor import detect_model_kind
 
 
 class MainWindow(QMainWindow):
@@ -56,6 +58,7 @@ class MainWindow(QMainWindow):
     server_start_requested = Signal()
     server_stop_requested = Signal()
     preset_selected = Signal(str)
+    mode_changed = Signal(object)  # ModeConfig
     settings_saved = Signal(object)  # AppSettings
     presets_saved = Signal(list)  # list[Preset]
     dictionary_saved = Signal(list)  # list[DictionaryRule]
@@ -86,6 +89,7 @@ class MainWindow(QMainWindow):
         self._history_entries: list[HistoryEntry] = []
         self._selected_entry_id: int | None = None
         self._editing_preset_idx: int = -1
+        self._asr_supports_forced_lang: bool = False
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -107,6 +111,7 @@ class MainWindow(QMainWindow):
 
         self.nav_buttons[0].setChecked(True)
         self.sync_presets(self._presets, self._settings.active_preset_id)
+        self.sync_mode(self._settings.current_mode())
         self.sync_dictionary(self._rules)
         self.sync_settings(self._settings)
 
@@ -132,10 +137,10 @@ class MainWindow(QMainWindow):
 
         brand = QLabel("VoiceBridge")
         brand.setObjectName("BrandLabel")
-        sub = QLabel(f"v{__version__} · Local CPU")
-        sub.setObjectName("MutedText")
+        self.sidebar_sub_lbl = QLabel(f"v{__version__} · Local CPU")
+        self.sidebar_sub_lbl.setObjectName("MutedText")
         lay.addWidget(brand)
-        lay.addWidget(sub)
+        lay.addWidget(self.sidebar_sub_lbl)
         lay.addSpacing(14)
 
         self.nav_group = QButtonGroup(self)
@@ -186,13 +191,13 @@ class MainWindow(QMainWindow):
         s_lay.setSpacing(8)
 
         hdr = QHBoxLayout()
-        lbl_t = QLabel("LLM-сервер (ik_llama.cpp · CPU / 0 VRAM)")
-        lbl_t.setStyleSheet("font-weight: 650; font-size: 14px;")
+        self.srv_title_lbl = QLabel("LLM-сервер (llama.cpp · CPU / 0 VRAM)")
+        self.srv_title_lbl.setStyleSheet("font-weight: 650; font-size: 14px;")
         self.srv_badge = QLabel("Проверка…")
         self.srv_badge.setStyleSheet(
             "background: #232a31; border-radius: 10px; padding: 3px 10px; font-size: 12px;"
         )
-        hdr.addWidget(lbl_t)
+        hdr.addWidget(self.srv_title_lbl)
         hdr.addStretch(1)
         hdr.addWidget(self.srv_badge)
         s_lay.addLayout(hdr)
@@ -225,9 +230,24 @@ class MainWindow(QMainWindow):
         r_lay.setSpacing(10)
 
         row = QHBoxLayout()
-        self.status_preset_combo = QComboBox()
-        self.status_preset_combo.setMinimumWidth(240)
-        self.status_preset_combo.currentIndexChanged.connect(self._on_status_preset_changed)
+        self.mode_src_combo = QComboBox()
+        self.mode_src_combo.setMinimumWidth(135)
+        for code, lbl in SUPPORTED_LANGUAGES.items():
+            self.mode_src_combo.addItem(lbl, code)
+        self.mode_src_combo.currentIndexChanged.connect(self._on_mode_control_changed)
+
+        self.mode_translate_chk = QCheckBox("Переводить")
+        self.mode_translate_chk.toggled.connect(self._on_mode_control_changed)
+
+        self.mode_tgt_combo = QComboBox()
+        self.mode_tgt_combo.setMinimumWidth(135)
+        for code, lbl in SUPPORTED_LANGUAGES.items():
+            if code != "auto":
+                self.mode_tgt_combo.addItem(lbl, code)
+        self.mode_tgt_combo.currentIndexChanged.connect(self._on_mode_control_changed)
+
+        self.mode_cleanup_chk = QCheckBox("Очищать речь")
+        self.mode_cleanup_chk.toggled.connect(self._on_mode_control_changed)
 
         self.hotkey_badge = QLabel(f"Хоткей: {self._settings.hotkey}")
         self.hotkey_badge.setObjectName("MutedText")
@@ -236,13 +256,24 @@ class MainWindow(QMainWindow):
         self.btn_record.setObjectName("PrimaryBtn")
         self.btn_record.clicked.connect(self.toggle_record.emit)
 
-        row.addWidget(QLabel("Режим:"))
-        row.addWidget(self.status_preset_combo)
-        row.addSpacing(12)
-        row.addWidget(self.hotkey_badge)
+        row.addWidget(QLabel("Язык речи:"))
+        row.addWidget(self.mode_src_combo)
+        row.addSpacing(8)
+        row.addWidget(self.mode_translate_chk)
+        row.addWidget(self.mode_tgt_combo)
+        row.addSpacing(8)
+        row.addWidget(self.mode_cleanup_chk)
         row.addStretch(1)
         row.addWidget(self.btn_record)
         r_lay.addLayout(row)
+
+        meta_row = QHBoxLayout()
+        self.mode_hint_lbl = QLabel("")
+        self.mode_hint_lbl.setObjectName("MutedText")
+        self.mode_hint_lbl.setWordWrap(True)
+        meta_row.addWidget(self.mode_hint_lbl, 1)
+        meta_row.addWidget(self.hotkey_badge)
+        r_lay.addLayout(meta_row)
 
         self.asr_state_lbl = QLabel("Готово к диктовке.")
         self.asr_state_lbl.setObjectName("MutedText")
@@ -610,6 +641,13 @@ class MainWindow(QMainWindow):
         mrow.addWidget(self.st_llm_model, 1)
         mrow.addWidget(btn_browse_model)
 
+        self.st_llm_backend = QComboBox()
+        self.st_llm_backend.addItem("CPU (0 VRAM, рекомендуется при занятой GPU)", "cpu")
+        self.st_llm_backend.addItem("Vulkan (GPU: NVIDIA / AMD / Intel)", "vulkan")
+        self.st_llm_model_kind = QComboBox()
+        self.st_llm_model_kind.addItem("Автоопределение по имени файла", "auto")
+        self.st_llm_model_kind.addItem("Переводчик (HY-MT / TranslateGemma)", "mt")
+        self.st_llm_model_kind.addItem("Универсальная (Instruct LLM)", "instruct")
         self.st_llm_host = QLineEdit()
         self.st_llm_port = QSpinBox()
         self.st_llm_port.setRange(1024, 65535)
@@ -619,16 +657,22 @@ class MainWindow(QMainWindow):
         self.st_llm_ctx.setRange(512, 32768)
         self.st_llm_ctx.setSingleStep(512)
         self.st_llm_autostart = QCheckBox(
-            "Автоматически запускать ik_llama.cpp при старте, если он ещё не запущен"
+            "Автоматически запускать llama-server при старте, если он ещё не запущен"
+        )
+        self.st_local_only = QCheckBox(
+            "Только локальная сеть (local_only: блокировать внешние API-адреса)"
         )
 
         lf.addRow("llama-server.exe:", self.st_llama_exe)
-        lf.addRow("GGUF модель (RAM):", mrow)
+        lf.addRow("GGUF модель:", mrow)
+        lf.addRow("LLM backend:", self.st_llm_backend)
+        lf.addRow("Тип модели:", self.st_llm_model_kind)
         lf.addRow("Host:", self.st_llm_host)
         lf.addRow("Port:", self.st_llm_port)
         lf.addRow("Потоки CPU:", self.st_llm_threads)
         lf.addRow("Контекст:", self.st_llm_ctx)
         lf.addRow("", self.st_llm_autostart)
+        lf.addRow("", self.st_local_only)
         lay.addWidget(llm_card)
 
         # ASR card
@@ -636,13 +680,28 @@ class MainWindow(QMainWindow):
         asr_card.setObjectName("Card")
         af = QFormLayout(asr_card)
         af.setContentsMargins(16, 14, 16, 14)
+        self.st_asr_provider = QComboBox()
+        self.st_asr_provider.addItem("Авто (Parakeet для Auto + Whisper для фикс. языка)", "auto")
+        self.st_asr_provider.addItem("parakeet.dll (FluidVoice, только автоязык)", "parakeet")
+        self.st_asr_provider.addItem("sherpa-onnx (CPU: Parakeet + Whisper ONNX)", "sherpa_onnx")
+        self.st_asr_provider.addItem("whisper.cpp (CPU/Vulkan, фикс. язык)", "whisper_cpp")
         self.st_asr_device = QComboBox()
         self.st_asr_device.addItem("CPU (0 VRAM, рекомендуется)", "cpu")
-        self.st_asr_device.addItem("CUDA (GPU)", "cuda")
+        self.st_asr_device.addItem("Vulkan (GPU для whisper.cpp)", "vulkan")
+        self.st_asr_device.addItem("CUDA (GPU для parakeet.dll)", "cuda")
         self.st_parakeet_model = QLineEdit()
+        self.st_sherpa_parakeet = QLineEdit()
+        self.st_sherpa_whisper = QLineEdit()
+        self.st_whisper_cli = QLineEdit()
+        self.st_whisper_model = QLineEdit()
         self.st_mpv_path = QLineEdit()
+        af.addRow("Движок ASR:", self.st_asr_provider)
         af.addRow("Устройство ASR:", self.st_asr_device)
         af.addRow("Parakeet GGUF:", self.st_parakeet_model)
+        af.addRow("sherpa Parakeet папка:", self.st_sherpa_parakeet)
+        af.addRow("sherpa Whisper папка:", self.st_sherpa_whisper)
+        af.addRow("whisper-cli.exe:", self.st_whisper_cli)
+        af.addRow("Whisper модель (.bin):", self.st_whisper_model)
         af.addRow("mpv.com (для видео):", self.st_mpv_path)
         lay.addWidget(asr_card)
 
@@ -740,18 +799,60 @@ class MainWindow(QMainWindow):
         self.last_raw_edit.setPlainText(entry.raw_text)
         self.last_final_edit.setPlainText(entry.final_text)
 
+    def set_server_backend_label(self, label: str) -> None:
+        self.srv_title_lbl.setText(f"LLM-сервер ({label})")
+        short = "Vulkan GPU" if "Vulkan" in label else "Local CPU"
+        self.sidebar_sub_lbl.setText(f"v{__version__} · {short}")
+
+    def set_asr_capabilities(self, supports_forced_lang: bool) -> None:
+        self._asr_supports_forced_lang = bool(supports_forced_lang)
+        self._refresh_mode_hint()
+
+    def sync_mode(self, mode: ModeConfig) -> None:
+        self.mode_src_combo.blockSignals(True)
+        self.mode_translate_chk.blockSignals(True)
+        self.mode_tgt_combo.blockSignals(True)
+        self.mode_cleanup_chk.blockSignals(True)
+
+        self.mode_src_combo.setCurrentIndex(max(0, self.mode_src_combo.findData(mode.source_lang)))
+        self.mode_translate_chk.setChecked(bool(mode.translate_enabled))
+        self.mode_tgt_combo.setCurrentIndex(max(0, self.mode_tgt_combo.findData(mode.target_lang)))
+        self.mode_tgt_combo.setEnabled(bool(mode.translate_enabled))
+        self.mode_cleanup_chk.setChecked(bool(mode.cleanup_enabled))
+
+        self.mode_src_combo.blockSignals(False)
+        self.mode_translate_chk.blockSignals(False)
+        self.mode_tgt_combo.blockSignals(False)
+        self.mode_cleanup_chk.blockSignals(False)
+        self._refresh_mode_hint()
+
+    def _refresh_mode_hint(self) -> None:
+        src = str(self.mode_src_combo.currentData() or "auto")
+        tr = self.mode_translate_chk.isChecked()
+        cl = self.mode_cleanup_chk.isChecked()
+        parts: list[str] = []
+        if src != "auto" and not self._asr_supports_forced_lang:
+            parts.append("Активный ASR (Parakeet) работает только в авторежиме языка — для фиксации подключите Whisper/sherpa-onnx.")
+        if not tr and cl:
+            kind = detect_model_kind(self._settings.llm_model_path, override=self._settings.llm_model_kind)
+            if kind == "mt":
+                parts.append("Очистка: regex (0 мс), без вызова MT-модели (чтобы не переводила).")
+        self.mode_hint_lbl.setText(" ".join(parts) or "Перевод выкл. → текст останется на языке речи.")
+
+    def _on_mode_control_changed(self, *_args) -> None:
+        tr = self.mode_translate_chk.isChecked()
+        self.mode_tgt_combo.setEnabled(tr)
+        mode = ModeConfig(
+            source_lang=str(self.mode_src_combo.currentData() or "auto"),
+            translate_enabled=tr,
+            target_lang=str(self.mode_tgt_combo.currentData() or "en"),
+            cleanup_enabled=self.mode_cleanup_chk.isChecked(),
+        )
+        self._refresh_mode_hint()
+        self.mode_changed.emit(mode)
+
     def sync_presets(self, presets: list[Preset], active_id: str) -> None:
         self._presets = list(presets)
-
-        self.status_preset_combo.blockSignals(True)
-        self.status_preset_combo.clear()
-        for p in self._presets:
-            if not p.is_subtitle_preset:
-                self.status_preset_combo.addItem(p.name, p.id)
-        idx = self.status_preset_combo.findData(active_id)
-        if idx >= 0:
-            self.status_preset_combo.setCurrentIndex(idx)
-        self.status_preset_combo.blockSignals(False)
 
         self.files_preset_combo.clear()
         for p in self._presets:
@@ -802,17 +903,26 @@ class MainWindow(QMainWindow):
         if self.st_llm_model.findText(s.llm_model_path) < 0:
             self.st_llm_model.addItem(s.llm_model_path)
         self.st_llm_model.setCurrentText(s.llm_model_path)
+        self.st_llm_backend.setCurrentIndex(max(0, self.st_llm_backend.findData(s.llm_backend)))
+        self.st_llm_model_kind.setCurrentIndex(max(0, self.st_llm_model_kind.findData(s.llm_model_kind)))
         self.st_llm_host.setText(s.llm_host)
         self.st_llm_port.setValue(s.llm_port)
         self.st_llm_threads.setValue(s.llm_threads)
         self.st_llm_ctx.setValue(s.llm_context)
         self.st_llm_autostart.setChecked(s.llm_auto_start)
+        self.st_local_only.setChecked(s.local_only)
+        self.st_asr_provider.setCurrentIndex(max(0, self.st_asr_provider.findData(s.asr_provider)))
         di = self.st_asr_device.findData(s.asr_device)
         self.st_asr_device.setCurrentIndex(max(0, di))
         self.st_parakeet_model.setText(s.parakeet_model_path)
+        self.st_sherpa_parakeet.setText(s.sherpa_parakeet_dir)
+        self.st_sherpa_whisper.setText(s.sherpa_whisper_dir)
+        self.st_whisper_cli.setText(s.whisper_cli_exe)
+        self.st_whisper_model.setText(s.whisper_model_path)
         self.st_mpv_path.setText(s.mpv_path)
         self.st_hotkey.setText(s.hotkey)
         self.hotkey_badge.setText(f"Хоткей: {s.hotkey}")
+        self.sync_mode(s.current_mode())
         self.refresh_mic_list(refresh_audio=False, preferred_name=s.mic_device_name, preferred_index=s.mic_device)
         self.st_autopaste.setChecked(s.auto_paste)
         self.st_paste_delay.setValue(s.paste_delay_ms)
@@ -827,11 +937,6 @@ class MainWindow(QMainWindow):
         self.btn_files_start.setEnabled(not busy)
 
     # ---------- Internal slots ----------
-    def _on_status_preset_changed(self, idx: int) -> None:
-        pid = self.status_preset_combo.itemData(idx)
-        if pid:
-            self.preset_selected.emit(str(pid))
-
     def _add_media_files(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(
             self,
@@ -1125,17 +1230,28 @@ class MainWindow(QMainWindow):
         s = AppSettings(
             llama_server_exe=self.st_llama_exe.text().strip(),
             llm_model_path=self.st_llm_model.currentText().strip(),
+            llm_backend=str(self.st_llm_backend.currentData() or "cpu"),
+            llm_model_kind=str(self.st_llm_model_kind.currentData() or "auto"),
             llm_host=self.st_llm_host.text().strip() or "127.0.0.1",
             llm_port=int(self.st_llm_port.value()),
             llm_threads=int(self.st_llm_threads.value()),
             llm_context=int(self.st_llm_ctx.value()),
             llm_auto_start=self.st_llm_autostart.isChecked(),
-            asr_provider=self._settings.asr_provider,
+            local_only=self.st_local_only.isChecked(),
+            asr_provider=str(self.st_asr_provider.currentData() or "auto"),
             asr_device=str(self.st_asr_device.currentData() or "cpu"),
             parakeet_model_path=self.st_parakeet_model.text().strip(),
             parakeet_cpu_dir=self._settings.parakeet_cpu_dir,
             parakeet_cuda_dir=self._settings.parakeet_cuda_dir,
+            sherpa_parakeet_dir=self.st_sherpa_parakeet.text().strip(),
+            sherpa_whisper_dir=self.st_sherpa_whisper.text().strip(),
+            whisper_cli_exe=self.st_whisper_cli.text().strip(),
+            whisper_model_path=self.st_whisper_model.text().strip(),
             mpv_path=self.st_mpv_path.text().strip(),
+            source_lang=str(self.mode_src_combo.currentData() or "auto"),
+            translate_enabled=self.mode_translate_chk.isChecked(),
+            target_lang=str(self.mode_tgt_combo.currentData() or "en"),
+            cleanup_enabled=self.mode_cleanup_chk.isChecked(),
             hotkey=self.st_hotkey.text().strip() or "<alt>+<win>",
             active_preset_id=self._settings.active_preset_id,
             auto_paste=self.st_autopaste.isChecked(),

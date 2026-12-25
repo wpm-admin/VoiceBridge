@@ -4,11 +4,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .asr.manager import ASRManager
-from .config import DictionaryRule, Preset
+from .config import DictionaryRule, ModeConfig, Preset
 from .dictionary import apply_dictionary
 from .llm_server import LLMServerManager
 from .storage import HistoryEntry, HistoryStore
+from .text_processor import LocalLlamaProcessor, TextProcessor
 
 
 @dataclass
@@ -18,17 +18,60 @@ class PipelineResult:
 
 
 class DictationPipeline:
-    """Runs ASR -> Custom Dictionary -> LLM cleanup/translation -> History."""
+    """Runs ASR -> Custom Dictionary -> Regex/LLM cleanup & translation -> History."""
 
     def __init__(
         self,
-        asr: ASRManager,
+        asr,
         llm: LLMServerManager,
         history: HistoryStore,
+        *,
+        processor: TextProcessor | None = None,
     ) -> None:
         self.asr = asr
         self.llm = llm
         self.history = history
+        self.processor: TextProcessor = processor or LocalLlamaProcessor(llm)
+
+    def process_mode_wav(
+        self,
+        wav_path: Path,
+        mode: ModeConfig,
+        rules: list[DictionaryRule],
+        *,
+        on_stage: Callable[[str], None] | None = None,
+    ) -> PipelineResult:
+        """Primary v0.2 flow driven by (source_lang, translate_enabled, target_lang, cleanup_enabled)."""
+        if on_stage:
+            on_stage("transcribing")
+        asr_res = self.asr.transcribe_wav(wav_path, language=mode.source_lang)
+        raw_text = asr_res.text.strip()
+        if not raw_text:
+            raise ValueError("Речь не распознана (пустая запись)")
+
+        dict_text, hits = (
+            apply_dictionary(raw_text, rules) if mode.use_dictionary else (raw_text, 0)
+        )
+
+        if on_stage and mode.translate_enabled:
+            on_stage("translating")
+        final_text, llm_model = self.processor.process(dict_text, mode, rules)
+        final_text = final_text.strip() or dict_text
+
+        preset_like = mode.to_preset()
+        entry = self.history.add(
+            raw_text=raw_text,
+            dict_text=dict_text,
+            final_text=final_text,
+            source_lang=mode.source_lang,
+            target_lang=mode.effective_target_lang,
+            preset_id=preset_like.id,
+            preset_name=preset_like.name,
+            asr_model=asr_res.model_name,
+            llm_model=llm_model,
+            duration_sec=asr_res.duration_sec,
+        )
+        return PipelineResult(entry=entry, dict_hits=hits)
 
     def process_wav(
         self,
@@ -38,6 +81,7 @@ class DictationPipeline:
         *,
         on_stage: Callable[[str], None] | None = None,
     ) -> PipelineResult:
+        """Backward-compatible preset-driven dictation pipeline."""
         if on_stage:
             on_stage("transcribing")
         asr_res = self.asr.transcribe_wav(wav_path, language=preset.source_lang)
@@ -53,13 +97,18 @@ class DictationPipeline:
         if preset.use_llm:
             if on_stage:
                 on_stage("translating")
-            status = self.llm.ensure_started()
-            if status.state not in ("ready_owned", "ready_external"):
-                raise RuntimeError(status.message or "LLM-сервер недоступен")
-            llm_model = status.active_model
-            final_text = self.llm.process_text(dict_text, preset, rules).strip()
-            if not final_text:
-                final_text = dict_text
+            is_same = preset.target_lang in ("", "same") or preset.target_lang == preset.source_lang
+            mode = ModeConfig(
+                source_lang=preset.source_lang,
+                translate_enabled=not is_same,
+                target_lang="en" if is_same else preset.target_lang,
+                cleanup_enabled=True,
+                style_prompt=preset.system_prompt,
+                temperature=preset.temperature,
+                use_dictionary=preset.use_dictionary,
+            )
+            final_text, llm_model = self.processor.process(dict_text, mode, rules)
+            final_text = final_text.strip() or dict_text
         else:
             final_text = dict_text
 
@@ -85,7 +134,7 @@ class DictationPipeline:
         *,
         save_as_new: bool = False,
     ) -> PipelineResult:
-        """Re-apply dictionary & LLM preset to an already-transcribed history entry."""
+        """Re-apply dictionary & preset/mode to an already-transcribed history entry."""
         dict_text, hits = (
             apply_dictionary(entry.raw_text, rules)
             if preset.use_dictionary
@@ -94,11 +143,18 @@ class DictationPipeline:
 
         llm_model = ""
         if preset.use_llm:
-            status = self.llm.ensure_started()
-            if status.state not in ("ready_owned", "ready_external"):
-                raise RuntimeError(status.message or "LLM-сервер недоступен")
-            llm_model = status.active_model
-            final_text = self.llm.process_text(dict_text, preset, rules).strip() or dict_text
+            is_same = preset.target_lang in ("", "same") or preset.target_lang == preset.source_lang
+            mode = ModeConfig(
+                source_lang=preset.source_lang,
+                translate_enabled=not is_same,
+                target_lang="en" if is_same else preset.target_lang,
+                cleanup_enabled=True,
+                style_prompt=preset.system_prompt,
+                temperature=preset.temperature,
+                use_dictionary=preset.use_dictionary,
+            )
+            final_text, llm_model = self.processor.process(dict_text, mode, rules)
+            final_text = final_text.strip() or dict_text
         else:
             final_text = dict_text
 

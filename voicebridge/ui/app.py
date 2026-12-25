@@ -11,12 +11,14 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from .. import APP_NAME
 from ..asr.manager import ASRManager
-from ..audio import AudioRecorder, MicLevelTester, resolve_input_device
+from ..audio import AudioRecorder, CrashTracker, LogDedup, MicLevelTester, is_no_mic_error, resolve_input_device
 from ..clipboard import copy_and_optionally_paste
 from ..config import (
+    DATA_DIR,
     TMP_DIR,
     AppSettings,
     DictionaryRule,
+    ModeConfig,
     Preset,
     load_dictionary,
     load_presets,
@@ -80,6 +82,8 @@ class VoiceBridgeController:
         self.asr = ASRManager(self.settings)
         self.recorder = AudioRecorder()
         self.mic_tester = MicLevelTester()
+        self.mic_crash = CrashTracker(DATA_DIR / "mic_crash.json", threshold=2)
+        self.mic_log = LogDedup()
         self.pipeline = DictationPipeline(self.asr, self.llm, self.history)
         self.bridge = _Bridge()
         self._busy_dictation = False
@@ -91,8 +95,11 @@ class VoiceBridgeController:
 
         self.window = MainWindow(self.settings, self.presets, self.rules)
         self.window.setWindowIcon(self.icon)
+        self.window.set_server_backend_label(self.llm.backend_label())
+        self.window.set_asr_capabilities(self.asr.supports_forced_language())
+
         self.overlay = FloatingOverlay()
-        self.overlay.set_presets(self.presets, self.settings.active_preset_id)
+        self.overlay.set_mode(self.settings.current_mode())
 
         self.tray = QSystemTrayIcon(self.icon, self.app)
         self.tray.setToolTip(APP_NAME)
@@ -136,7 +143,7 @@ class VoiceBridgeController:
         )
 
         self.overlay.toggle_record.connect(self.toggle_record)
-        self.overlay.preset_selected.connect(self.select_preset)
+        self.overlay.mode_changed.connect(self.update_mode)
         self.overlay.open_main.connect(self.show_main)
         self.overlay.copy_last.connect(self._copy_last)
         self.overlay.hide_requested.connect(self.overlay.hide)
@@ -146,7 +153,7 @@ class VoiceBridgeController:
         self.window.server_check_requested.connect(self.check_server_async)
         self.window.server_start_requested.connect(self.start_server_async)
         self.window.server_stop_requested.connect(self.stop_server_async)
-        self.window.preset_selected.connect(self.select_preset)
+        self.window.mode_changed.connect(self.update_mode)
         self.window.settings_saved.connect(self._on_settings_saved)
         self.window.presets_saved.connect(self._on_presets_saved)
         self.window.dictionary_saved.connect(self._on_dictionary_saved)
@@ -165,20 +172,14 @@ class VoiceBridgeController:
             )
         )
 
-    def _active_preset(self) -> Preset:
-        for p in self.presets:
-            if p.id == self.settings.active_preset_id:
-                return p
-        return self.presets[0]
-
     def _find_preset(self, pid: str) -> Preset:
         for p in self.presets:
             if p.id == pid:
                 return p
-        return self._active_preset()
+        return self.presets[0]
 
     def _startup_check_server(self) -> None:
-        if self.settings.llm_auto_start:
+        if self.settings.llm_auto_start and self.settings.translate_enabled:
             self.start_server_async()
         else:
             self.check_server_async()
@@ -234,7 +235,8 @@ class VoiceBridgeController:
                 True, f"Слушаю «{resolved.display_name}» — скажите пару слов…"
             )
         except Exception as exc:
-            self.window.set_mic_test_state(False, f"Ошибка теста микрофона: {exc}")
+            msg = "Микрофон отключён." if is_no_mic_error(exc) else f"Ошибка теста микрофона: {exc}"
+            self.window.set_mic_test_state(False, msg)
 
     def toggle_record(self) -> None:
         if self._busy_dictation:
@@ -248,13 +250,16 @@ class VoiceBridgeController:
                 self.settings.mic_device,
             )
             if not resolved.available:
-                self.bridge.dictation_state.emit("error", resolved.message)
+                if self.mic_log.should_log(resolved.message):
+                    self.bridge.dictation_state.emit("error", resolved.message)
                 return
             try:
                 self.recorder.start(
                     device=resolved.device_index,
                     on_level=self.bridge.mic_level.emit,
                 )
+                self.mic_crash.record_success()
+                self.mic_log.reset()
                 msg = (
                     f"Запись ({resolved.display_name})… нажмите хоткей ещё раз"
                     if not resolved.fallback_used
@@ -262,10 +267,24 @@ class VoiceBridgeController:
                 )
                 self.bridge.dictation_state.emit("recording", msg)
             except Exception as exc:
-                self.bridge.dictation_state.emit("error", f"Ошибка микрофона: {exc}")
+                err_text = str(exc)
+                if is_no_mic_error(exc):
+                    msg = f"Микрофон «{resolved.display_name}» отключён или недоступен."
+                else:
+                    msg = f"Ошибка микрофона: {err_text}"
+                if self.settings.mic_device_name and self.mic_crash.record_failure(
+                    self.settings.mic_device_name
+                ):
+                    old_name = self.settings.mic_device_name
+                    self.settings.mic_device_name = ""
+                    self.settings.mic_device = None
+                    save_settings(self.settings)
+                    self.window.sync_settings(self.settings)
+                    msg = f"Два сбоя подряд на «{old_name}» — сбросил на микрофон по умолчанию."
+                if self.mic_log.should_log(msg):
+                    self.bridge.dictation_state.emit("error", msg)
             return
 
-        # Stop recording and process in background
         self._busy_dictation = True
         TMP_DIR.mkdir(parents=True, exist_ok=True)
         wav_path = TMP_DIR / "_vb_dictation.wav"
@@ -275,14 +294,14 @@ class VoiceBridgeController:
             self.bridge.dictation_state.emit("idle", "Слишком короткая запись.")
             return
 
-        preset = self._active_preset()
+        mode = self.settings.current_mode()
         rules = list(self.rules)
 
         def job() -> None:
             try:
-                res = self.pipeline.process_wav(
+                res = self.pipeline.process_mode_wav(
                     wav_path,
-                    preset,
+                    mode,
                     rules,
                     on_stage=lambda stage: self.bridge.dictation_state.emit(stage, ""),
                 )
@@ -315,18 +334,24 @@ class VoiceBridgeController:
         self.window.set_dictation_state("idle", "Готово (в буфере обмена).")
         self.bridge.history_changed.emit()
 
-    def select_preset(self, pid: str) -> None:
-        self.settings.active_preset_id = pid
+    def update_mode(self, mode: ModeConfig) -> None:
+        self.settings.source_lang = mode.source_lang
+        self.settings.translate_enabled = mode.translate_enabled
+        self.settings.target_lang = mode.target_lang
+        self.settings.cleanup_enabled = mode.cleanup_enabled
         save_settings(self.settings)
-        self.overlay.set_presets(self.presets, pid)
-        self.window.sync_presets(self.presets, pid)
+        self.overlay.set_mode(mode)
+        self.window.sync_mode(mode)
 
     def _on_settings_saved(self, s: AppSettings) -> None:
         self.settings = s
         save_settings(s)
         self.llm.update_settings(s)
         self.asr.update_settings(s)
+        self.window.set_server_backend_label(self.llm.backend_label())
+        self.window.set_asr_capabilities(self.asr.supports_forced_language())
         self.window.sync_settings(s)
+        self.overlay.set_mode(s.current_mode())
         self._apply_hotkey()
         if s.show_overlay:
             self.overlay.show()
@@ -340,7 +365,6 @@ class VoiceBridgeController:
         if not any(p.id == self.settings.active_preset_id for p in presets):
             self.settings.active_preset_id = presets[0].id
             save_settings(self.settings)
-        self.overlay.set_presets(presets, self.settings.active_preset_id)
         self.window.sync_presets(presets, self.settings.active_preset_id)
 
     def _on_dictionary_saved(self, rules: list[DictionaryRule]) -> None:

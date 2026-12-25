@@ -2,31 +2,65 @@ from __future__ import annotations
 
 import threading
 import wave
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-import numpy as np
-import sounddevice as sd
+from .audio_base import (
+    NO_MIC_ERR,
+    CrashTracker,
+    LogDedup,
+    ResolvedMic,
+    deduplicate_input_devices,
+    is_no_mic_error,
+    resolve_input_device_from_list,
+)
 
 SAMPLE_RATE = 16000
 
+__all__ = [
+    "SAMPLE_RATE",
+    "NO_MIC_ERR",
+    "ResolvedMic",
+    "CrashTracker",
+    "LogDedup",
+    "deduplicate_input_devices",
+    "is_no_mic_error",
+    "list_input_devices",
+    "default_input_device",
+    "resolve_input_device",
+    "MicLevelTester",
+    "AudioRecorder",
+]
 
-@dataclass
-class ResolvedMic:
-    device_index: int | None
-    display_name: str
-    fallback_used: bool = False
-    available: bool = True
-    message: str = ""
+
+def _import_sd():
+    import sounddevice as sd
+
+    return sd
 
 
-def list_input_devices(*, refresh: bool = False) -> list[tuple[int, str]]:
+def _import_np():
+    import numpy as np
+
+    return np
+
+
+def list_input_devices(
+    *,
+    refresh: bool = False,
+    deduplicate: bool = True,
+) -> list[tuple[int, str]]:
     """Return available microphone input devices as (index, name).
 
     When refresh=True, re-initializes PortAudio so newly plugged/unplugged USB
     headsets show up immediately without restarting the app.
+    When deduplicate=True, collapses MME / DirectSound / WASAPI duplicates (preferring WASAPI).
     """
+    try:
+        sd = _import_sd()
+    except Exception:
+        return []
+
     if refresh:
         try:
             sd._terminate()
@@ -34,18 +68,30 @@ def list_input_devices(*, refresh: bool = False) -> list[tuple[int, str]]:
         except Exception:
             pass
 
-    result: list[tuple[int, str]] = []
+    hostapis: dict[int, str] = {}
+    try:
+        for h_idx, h in enumerate(sd.query_hostapis()):
+            hostapis[h_idx] = str(h.get("name", ""))
+    except Exception:
+        pass
+
+    raw: list[tuple[int, str, str]] = []
     try:
         for idx, dev in enumerate(sd.query_devices()):
             if int(dev.get("max_input_channels", 0)) > 0:
-                result.append((idx, str(dev.get("name", f"Device {idx}"))))
+                h_name = hostapis.get(int(dev.get("hostapi", -1)), "")
+                raw.append((idx, str(dev.get("name", f"Device {idx}")), h_name))
     except Exception:
-        pass
-    return result
+        return []
+
+    if deduplicate:
+        raw = deduplicate_input_devices(raw)
+    return [(idx, name) for idx, name, _ in raw]
 
 
 def default_input_device() -> tuple[int, str] | None:
     try:
+        sd = _import_sd()
         default_in = sd.default.device[0] if sd.default.device else None
         if default_in is None or default_in < 0:
             devs = list_input_devices()
@@ -65,55 +111,10 @@ def resolve_input_device(
     *,
     devices: list[tuple[int, str]] | None = None,
 ) -> ResolvedMic:
-    """Resolve the best available microphone.
-
-    Prefers matching by device name (stable across USB replugs when indices shift),
-    then by index, then cleanly falls back to the system default microphone.
-    """
+    """Resolve the best available microphone (name-first, safe fallback to system default)."""
     devs = devices if devices is not None else list_input_devices()
-    if not devs:
-        return ResolvedMic(
-            device_index=None,
-            display_name="Не найден",
-            fallback_used=False,
-            available=False,
-            message="Микрофоны не обнаружены. Подключите устройство и нажмите «Обновить».",
-        )
-
-    by_name = preferred_name.strip().lower()
-    if by_name:
-        for idx, name in devs:
-            if name.lower() == by_name:
-                return ResolvedMic(idx, name, False, True, f"Активен: {name}")
-        for idx, name in devs:
-            if by_name in name.lower():
-                return ResolvedMic(idx, name, False, True, f"Активен: {name}")
-
-    if preferred_index is not None and not by_name:
-        for idx, name in devs:
-            if idx == preferred_index:
-                return ResolvedMic(idx, name, False, True, f"Активен: {name}")
-
-    fallback = default_input_device() if devices is None else devs[0]
-    if fallback is None:
-        return ResolvedMic(
-            device_index=None,
-            display_name="Не найден",
-            fallback_used=True,
-            available=False,
-            message="Не удалось выбрать микрофон по умолчанию.",
-        )
-    fb_idx, fb_name = fallback
-    if by_name or preferred_index is not None:
-        want = preferred_name or f"#{preferred_index}"
-        return ResolvedMic(
-            fb_idx,
-            fb_name,
-            True,
-            True,
-            f"«{want}» отключён — используется по умолчанию: {fb_name}",
-        )
-    return ResolvedMic(fb_idx, fb_name, False, True, f"По умолчанию: {fb_name}")
+    fb = default_input_device() if devices is None else (devs[0] if devs else None)
+    return resolve_input_device_from_list(preferred_name, preferred_index, devs, default_device=fb)
 
 
 class MicLevelTester:
@@ -121,7 +122,7 @@ class MicLevelTester:
 
     def __init__(self, sample_rate: int = SAMPLE_RATE) -> None:
         self.sample_rate = sample_rate
-        self._stream: sd.InputStream | None = None
+        self._stream = None
         self._running = False
 
     @property
@@ -135,8 +136,10 @@ class MicLevelTester:
         on_level: Callable[[float], None],
     ) -> None:
         self.stop()
+        sd = _import_sd()
+        np = _import_np()
 
-        def callback(indata: np.ndarray, _frames: int, _time_info, _status) -> None:
+        def callback(indata, _frames: int, _time_info, _status) -> None:
             mono = indata[:, 0].astype(np.float32)
             rms = float(np.sqrt(np.mean(mono ** 2))) / 32768.0
             on_level(min(1.0, rms * 10.0))
@@ -169,8 +172,8 @@ class AudioRecorder:
     def __init__(self, sample_rate: int = SAMPLE_RATE) -> None:
         self.sample_rate = sample_rate
         self._lock = threading.Lock()
-        self._chunks: list[np.ndarray] = []
-        self._stream: sd.InputStream | None = None
+        self._chunks: list = []
+        self._stream = None
         self._recording = False
         self._level_cb: Callable[[float], None] | None = None
 
@@ -185,13 +188,15 @@ class AudioRecorder:
         device: int | None = None,
         on_level: Callable[[float], None] | None = None,
     ) -> None:
+        sd = _import_sd()
+        np = _import_np()
         with self._lock:
             if self._recording:
                 return
             self._chunks = []
             self._level_cb = on_level
 
-            def callback(indata: np.ndarray, _frames: int, _time_info, _status) -> None:
+            def callback(indata, _frames: int, _time_info, _status) -> None:
                 mono = indata[:, 0].copy()
                 with self._lock:
                     if not self._recording:
@@ -200,7 +205,6 @@ class AudioRecorder:
                     cb = self._level_cb
                 if cb is not None:
                     rms = float(np.sqrt(np.mean(mono.astype(np.float32) ** 2))) / 32768.0
-                    # Scale nicely for visual HUD bars (0.0 .. 1.0)
                     cb(min(1.0, rms * 10.0))
 
             self._stream = sd.InputStream(
@@ -234,6 +238,7 @@ class AudioRecorder:
         if not chunks:
             return 0.0
 
+        np = _import_np()
         audio = np.concatenate(chunks, axis=0)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         with wave.open(str(out_path), "wb") as wf:

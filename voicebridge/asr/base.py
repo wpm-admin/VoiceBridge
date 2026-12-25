@@ -25,6 +25,7 @@ class ASRResult:
 class ASRProvider(Protocol):
     name: str
     supported_languages: tuple[str, ...]
+    supports_forced_language: bool
 
     def load(self) -> None: ...
 

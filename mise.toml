@@ -1,0 +1,37 @@
+# Конфигурация mise для разработки VoiceBridge (Python 3.13 + uv)
+# Для обычных пользователей Windows mise НЕ требуется — для них планируется сборка/установщик.
+
+[tools]
+python = "3.13"
+uv = "latest"
+
+[settings]
+python.uv_venv_auto = true
+
+[env]
+PYTHONUTF8 = "1"
+# При желании вынесите тяжёлые данные/модели/кэши на SSD (например, F:/VoiceBridge):
+# VOICEBRIDGE_DATA_DIR = "F:/VoiceBridge/data"
+# VOICEBRIDGE_MODELS_DIR = "F:/VoiceBridge/models"
+# VOICEBRIDGE_TMP_DIR = "F:/VoiceBridge/data/tmp"
+# UV_CACHE_DIR = "F:/VoiceBridge/.uv-cache"
+# HF_HOME = "F:/VoiceBridge/hf-cache"
+
+[tasks.setup]
+description = "Создать .venv и установить зависимости VoiceBridge"
+run = [
+  "uv venv --allow-existing .venv --python 3.13",
+  "uv pip install --python .venv/Scripts/python.exe -r requirements.txt",
+]
+
+[tasks.test]
+description = "Запустить все юнит- и функциональные тесты"
+run = "python -X utf8 -m unittest discover -s tests -v"
+
+[tasks.run]
+description = "Запустить VoiceBridge (GUI)"
+run = "python -X utf8 -m voicebridge"
+
+[tasks.check]
+description = "Быстрая проверка синтаксиса всех модулей"
+run = "python -X utf8 -m compileall -q voicebridge tests"

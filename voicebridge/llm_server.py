@@ -12,8 +12,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .config import TMP_DIR, AppSettings, DictionaryRule, Preset
+from .config import TMP_DIR, AppSettings, DictionaryRule, ModeConfig, Preset
 from .dictionary import dictionary_prompt_hint
+from .net_guard import assert_url_allowed
+from .text_cleanup import clean_fillers
+from .text_processor import build_hymt_messages, detect_model_kind
 
 THINK_RE = re.compile(r"<think>.*?</think>", flags=re.S | re.I)
 
@@ -29,13 +32,13 @@ class ServerStatus:
 
 
 class LLMServerManager:
-    """Manages connection & owned lifecycle of ik_llama.cpp llama-server (CPU-only, 0 VRAM).
+    """Manages connection & owned lifecycle of llama-server (CPU 0 VRAM or Vulkan GPU).
 
-    - If a server is already responding on base_url when we check/start:
-      we attach to it, set `we_started = False`, and NEVER stop it on exit.
-    - If no server is responding and auto-start is enabled:
-      we spawn our own llama-server.exe with the configured small GGUF model,
-      track its PID, set `we_started = True`, and terminate ONLY our PID on full exit.
+    - Probes /v1/models (and treats HTTP 503 as "model is still loading", not an error).
+    - If a server is already running when we check/start: attaches (`we_started=False`)
+      and NEVER stops it on exit.
+    - If no server is running: spawns our own llama-server.exe, tracks its PID,
+      and terminates ONLY our PID on full exit.
     """
 
     def __init__(self, settings: AppSettings) -> None:
@@ -56,6 +59,55 @@ class LLMServerManager:
         with self._lock:
             return self._we_started
 
+    def backend_label(self) -> str:
+        """Honest human-readable label for the configured LLM server binary and backend."""
+        exe_name = Path(self.settings.llama_server_exe or "llama-server.exe").name.lower()
+        engine = "ik_llama.cpp" if "ik_llama" in exe_name or "local-llm" in self.settings.llama_server_exe.lower() else "llama.cpp"
+        backend = (self.settings.llm_backend or "cpu").strip().lower()
+        if backend == "vulkan":
+            return f"{engine} · Vulkan / GPU"
+        return f"{engine} · CPU / 0 VRAM"
+
+    def build_launch_spec(self, exe: Path, model: Path) -> tuple[list[str], dict[str, str]]:
+        """Build command line and environment variables for CPU or Vulkan launch."""
+        TMP_DIR.mkdir(parents=True, exist_ok=True)
+        env = os.environ.copy()
+        backend = (self.settings.llm_backend or "cpu").strip().lower()
+        if backend == "vulkan":
+            env.pop("CUDA_VISIBLE_DEVICES", None)
+            ngl = "99"
+        else:
+            env["CUDA_VISIBLE_DEVICES"] = "-1"
+            env["GGML_CUDA_NO_PINNED"] = "1"
+            ngl = "0"
+        env["TEMP"] = str(TMP_DIR)
+        env["TMP"] = str(TMP_DIR)
+
+        cmd = [
+            str(exe),
+            "-m",
+            str(model),
+            "--alias",
+            model.stem,
+            "-ngl",
+            ngl,
+            "-t",
+            str(self.settings.llm_threads),
+            "-tb",
+            str(self.settings.llm_threads),
+            "-c",
+            str(self.settings.llm_context),
+            "-fa",
+            "auto",
+            "--jinja",
+            "--host",
+            self.settings.llm_host,
+            "--port",
+            str(self.settings.llm_port),
+            "--no-webui",
+        ]
+        return cmd, env
+
     def get_status(self) -> ServerStatus:
         with self._lock:
             return ServerStatus(
@@ -67,9 +119,11 @@ class LLMServerManager:
                 message=self._message,
             )
 
-    def probe(self, timeout: float = 2.0) -> tuple[bool, str]:
-        """Check if an OpenAI-compatible server is already alive at llm_base_url."""
-        url = f"{self.settings.llm_base_url}/models"
+    def probe_detailed(self, timeout: float = 2.0) -> tuple[str, str]:
+        """Return (probe_state, model_id) where probe_state is 'ready' | 'loading' | 'down'."""
+        base_url = self.settings.llm_base_url
+        assert_url_allowed(base_url, local_only=self.settings.local_only)
+        url = f"{base_url}/models"
         req = urllib.request.Request(url, method="GET")
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -77,15 +131,30 @@ class LLMServerManager:
                     data = json.loads(resp.read().decode("utf-8"))
                     models = data.get("data") or []
                     model_id = str(models[0].get("id", "")) if models else "loaded"
-                    return True, model_id
+                    return "ready", model_id
+        except urllib.error.HTTPError as exc:
+            # llama.cpp returns HTTP 503 while weights are still loading into RAM/VRAM.
+            if exc.code == 503:
+                return "loading", ""
         except Exception:
             pass
-        return False, ""
+        return "down", ""
+
+    def probe(self, timeout: float = 2.0) -> tuple[bool, str]:
+        """Check if an OpenAI-compatible server is ready at llm_base_url."""
+        state, model_id = self.probe_detailed(timeout=timeout)
+        return (state == "ready"), model_id
 
     def refresh_status(self) -> ServerStatus:
-        alive, model_id = self.probe(timeout=1.5)
+        try:
+            probe_state, model_id = self.probe_detailed(timeout=1.5)
+        except Exception:
+            # Keep backward compatibility with tests that patch `probe()`
+            ok, model_id = self.probe(timeout=1.5)
+            probe_state = "ready" if ok else "down"
+
         with self._lock:
-            if alive:
+            if probe_state == "ready":
                 self._active_model = model_id
                 if self._we_started and self._proc and self._proc.poll() is None:
                     self._state = "ready_owned"
@@ -95,6 +164,12 @@ class LLMServerManager:
                     self._proc = None
                     self._state = "ready_external"
                     self._message = "Подключён к уже работающему серверу (не закроем при выходе)"
+            elif probe_state == "loading":
+                self._state = "starting"
+                if self._proc and self._proc.poll() is None:
+                    self._message = f"Модель ещё загружается… (PID {self._proc.pid})"
+                else:
+                    self._message = "Внешний сервер отвечает HTTP 503: модель ещё загружается…"
             else:
                 if self._proc and self._proc.poll() is None:
                     self._state = "starting"
@@ -118,7 +193,7 @@ class LLMServerManager:
         self,
         on_status: Callable[[ServerStatus], None] | None = None,
     ) -> ServerStatus:
-        """Probe first; spawn owned CPU-only llama-server only if nothing is listening."""
+        """Probe first; spawn owned llama-server only if nothing is listening."""
         alive, model_id = self.probe(timeout=2.0)
         if alive:
             with self._lock:
@@ -143,42 +218,13 @@ class LLMServerManager:
         if not model.exists():
             return self._set_error(f"Не найдена модель GGUF: {model}", on_status)
 
-        TMP_DIR.mkdir(parents=True, exist_ok=True)
-        env = os.environ.copy()
-        env["CUDA_VISIBLE_DEVICES"] = "-1"
-        env["GGML_CUDA_NO_PINNED"] = "1"
-        env["TEMP"] = str(TMP_DIR)
-        env["TMP"] = str(TMP_DIR)
-
-        cmd = [
-            str(exe),
-            "-m",
-            str(model),
-            "--alias",
-            model.stem,
-            "-ngl",
-            "0",
-            "-t",
-            str(self.settings.llm_threads),
-            "-tb",
-            str(self.settings.llm_threads),
-            "-c",
-            str(self.settings.llm_context),
-            "-fa",
-            "auto",
-            "--jinja",
-            "--host",
-            self.settings.llm_host,
-            "--port",
-            str(self.settings.llm_port),
-            "--no-webui",
-        ]
-
+        cmd, env = self.build_launch_spec(exe, model)
+        backend_hint = "Vulkan GPU" if self.settings.llm_backend == "vulkan" else "RAM (0 VRAM)"
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         with self._lock:
             self._state = "starting"
             self._we_started = True
-            self._message = f"Запускаю {model.name} в RAM (0 VRAM)…"
+            self._message = f"Запускаю {model.name} ({backend_hint})…"
         if on_status:
             on_status(self.get_status())
 
@@ -209,7 +255,7 @@ class LLMServerManager:
                 with self._lock:
                     self._active_model = mid or model.stem
                     self._state = "ready_owned"
-                    self._message = f"Готово (PID {proc.pid}, 0 VRAM)"
+                    self._message = f"Готово (PID {proc.pid}, {backend_hint})"
                 st = self.get_status()
                 if on_status:
                     on_status(st)
@@ -269,6 +315,7 @@ class LLMServerManager:
         json_mode: bool = False,
     ) -> str:
         url = f"{self.settings.llm_base_url}/chat/completions"
+        assert_url_allowed(url, local_only=self.settings.local_only)
         model_id = self._active_model or Path(self.settings.llm_model_path).stem
         body: dict = {
             "model": model_id,
@@ -316,22 +363,55 @@ class LLMServerManager:
         preset: Preset,
         rules: list[DictionaryRule],
     ) -> str:
-        """Run cleanup/translation via the active LLM server. Handles Gemma-style templates."""
-        clean_input = text.strip()
+        """Run cleanup/translation via the active LLM server (safe for MT-only models)."""
+        clean_input = clean_fillers(text) if preset.use_llm else text.strip()
         if not clean_input:
             return ""
-        if not preset.use_llm or not preset.system_prompt.strip():
+        if not preset.use_llm:
             return clean_input
 
-        sys_prompt = preset.system_prompt.strip()
+        model_hint = self._active_model or self.settings.llm_model_path
+        kind = detect_model_kind(model_hint, override=self.settings.llm_model_kind)
+        is_same_lang = preset.target_lang in ("", "same") or preset.target_lang == preset.source_lang
         hint = dictionary_prompt_hint(rules) if preset.use_dictionary else ""
-        if hint:
-            sys_prompt = f"{sys_prompt}\n\n{hint}"
 
-        messages = [
-            {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": clean_input},
-        ]
+        if kind == "mt":
+            # Safeguard: never send same-language cleanup prompts into HY-MT1.5!
+            if is_same_lang:
+                return clean_input
+            messages = build_hymt_messages(
+                clean_input,
+                preset.target_lang,
+                source_lang=preset.source_lang,
+                glossary_hint=hint,
+            )
+            return self.chat_complete(
+                messages,
+                temperature=preset.temperature,
+                max_tokens=max(256, min(2048, len(clean_input) * 3)),
+            )
+
+        sys_prompt = preset.system_prompt.strip()
+        if not sys_prompt:
+            mode = ModeConfig(
+                source_lang=preset.source_lang,
+                translate_enabled=not is_same_lang,
+                target_lang="en" if is_same_lang else preset.target_lang,
+                cleanup_enabled=True,
+                temperature=preset.temperature,
+                use_dictionary=preset.use_dictionary,
+            )
+            from .text_processor import build_instruct_messages
+
+            messages = build_instruct_messages(clean_input, mode, glossary_hint=hint)
+        else:
+            if hint:
+                sys_prompt = f"{sys_prompt}\n\n{hint}"
+            messages = [
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": clean_input},
+            ]
+
         try:
             return self.chat_complete(
                 messages,
@@ -339,7 +419,6 @@ class LLMServerManager:
                 max_tokens=max(256, min(2048, len(clean_input) * 3)),
             )
         except RuntimeError as exc:
-            # Gemma/TranslateGemma templates occasionally reject the "system" role.
             if "system" in str(exc).lower() or "400" in str(exc) or "500" in str(exc):
                 merged = [
                     {
@@ -374,7 +453,6 @@ class LLMServerManager:
             sys_prompt = f"{sys_prompt}\n\n{hint}"
 
         user_content = json.dumps(payload_obj, ensure_ascii=False)
-        last_err: Exception | None = None
 
         for _ in range(max_retries):
             try:
@@ -396,30 +474,25 @@ class LLMServerManager:
                 missing = [cid for cid in expected_ids if not out.get(cid)]
                 if not missing:
                     return {cid: out[cid] for cid in expected_ids}
-                last_err = ValueError(f"Пропущены ключи: {missing[:5]}")
-            except Exception as exc:
-                last_err = exc
+            except Exception:
+                continue
 
         # Fallback: translate cues one-by-one so subtitle timing never breaks.
-        fallback_prompt = (
-            f"Translate this subtitle line from {preset.source_lang} to {preset.target_lang}. "
-            "Keep it concise and natural. Return ONLY the translated line."
-        )
-        if hint:
-            fallback_prompt = f"{fallback_prompt}\n\n{hint}"
-
         result: dict[str, str] = {}
         for cid, _, txt in cues:
             try:
+                msgs = build_hymt_messages(
+                    txt,
+                    preset.target_lang,
+                    source_lang=preset.source_lang,
+                    glossary_hint=hint,
+                )
                 tr = self.chat_complete(
-                    [{"role": "user", "content": f"{fallback_prompt}\n\n{txt}"}],
+                    msgs,
                     temperature=preset.temperature,
                     max_tokens=256,
                 )
                 result[cid] = tr or txt
             except Exception:
-                if last_err:
-                    result[cid] = txt
-                else:
-                    result[cid] = txt
+                result[cid] = txt
         return result

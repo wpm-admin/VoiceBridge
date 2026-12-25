@@ -1,0 +1,172 @@
+from __future__ import annotations
+
+import os
+import threading
+import wave
+from pathlib import Path
+
+from .base import ASRResult
+
+
+class SherpaOnnxProvider:
+    """Unified CPU-first adapter for k2-fsa/sherpa-onnx (~14-22 MB wheel).
+
+    Routes automatically inside one runtime:
+    - language == 'auto' -> Parakeet TDT v3 ONNX (ultra-fast on CPU, 25 EU langs incl. RU/EN/IT)
+    - explicit language   -> Whisper ONNX (forced `language="..."`, covers IT/RU/EN/FR/DE/JA/ZH)
+    """
+
+    supported_languages = ("auto", "ru", "en", "it", "fr", "de", "ja", "zh")
+
+    def __init__(
+        self,
+        *,
+        parakeet_dir: Path | None = None,
+        whisper_dir: Path | None = None,
+        num_threads: int | None = None,
+    ) -> None:
+        self.parakeet_dir = Path(parakeet_dir) if parakeet_dir else None
+        self.whisper_dir = Path(whisper_dir) if whisper_dir else None
+        self.num_threads = num_threads or max(1, min(4, (os.cpu_count() or 2) // 2))
+        self.name = "sherpa-onnx (CPU)"
+        self._lock = threading.Lock()
+        self._parakeet = None
+        self._whisper = None
+        self._whisper_lang = ""
+
+    @property
+    def supports_forced_language(self) -> bool:
+        return self.whisper_dir is not None and self.whisper_dir.exists()
+
+    def has_parakeet(self) -> bool:
+        return self.parakeet_dir is not None and self.parakeet_dir.exists()
+
+    def select_engine_kind(self, language: str) -> str:
+        """Choose 'parakeet' for auto mode (when present) and 'whisper' for explicit language."""
+        lang = (language or "auto").strip().lower()
+        if lang != "auto" and self.supports_forced_language:
+            return "whisper"
+        if self.has_parakeet():
+            return "parakeet"
+        if self.supports_forced_language:
+            return "whisper"
+        raise FileNotFoundError(
+            "Модели sherpa-onnx не найдены. Укажите папку Parakeet ONNX или Whisper ONNX в настройках."
+        )
+
+    def is_loaded(self) -> bool:
+        with self._lock:
+            return self._parakeet is not None or self._whisper is not None
+
+    def load(self) -> None:
+        # Lazy per-language initialization happens on transcribe_wav.
+        return
+
+    def _import_sherpa(self):
+        try:
+            import sherpa_onnx
+
+            return sherpa_onnx
+        except ImportError as exc:
+            raise RuntimeError(
+                "Пакет sherpa-onnx не установлен. Установите: pip install sherpa-onnx"
+            ) from exc
+
+    def _load_parakeet(self):
+        if self._parakeet is not None:
+            return self._parakeet
+        assert self.parakeet_dir is not None
+        sherpa = self._import_sherpa()
+        enc = _find_onnx(self.parakeet_dir, "encoder")
+        dec = _find_onnx(self.parakeet_dir, "decoder")
+        joi = _find_onnx(self.parakeet_dir, "joiner")
+        tok = self.parakeet_dir / "tokens.txt"
+        self._parakeet = sherpa.OfflineRecognizer.from_nemo_transducer(
+            encoder=str(enc),
+            decoder=str(dec),
+            joiner=str(joi),
+            tokens=str(tok),
+            model_type="nemo_transducer",
+            provider="cpu",
+            num_threads=self.num_threads,
+        )
+        return self._parakeet
+
+    def _load_whisper(self, language: str):
+        assert self.whisper_dir is not None
+        lang = "" if language == "auto" else language
+        if self._whisper is not None and self._whisper_lang == lang:
+            return self._whisper
+        sherpa = self._import_sherpa()
+        enc = _find_onnx(self.whisper_dir, "encoder")
+        dec = _find_onnx(self.whisper_dir, "decoder")
+        tok = _find_tokens(self.whisper_dir)
+        self._whisper = sherpa.OfflineRecognizer.from_whisper(
+            encoder=str(enc),
+            decoder=str(dec),
+            tokens=str(tok),
+            language=lang,
+            task="transcribe",
+            provider="cpu",
+            num_threads=self.num_threads,
+        )
+        self._whisper_lang = lang
+        return self._whisper
+
+    def transcribe_wav(self, wav_path: Path, language: str = "auto") -> ASRResult:
+        wav_path = Path(wav_path).resolve()
+        samples, sample_rate, duration = _read_wav_float32(wav_path)
+        kind = self.select_engine_kind(language)
+
+        with self._lock:
+            recognizer = (
+                self._load_parakeet()
+                if kind == "parakeet"
+                else self._load_whisper(language)
+            )
+            stream = recognizer.create_stream()
+            stream.accept_waveform(sample_rate, samples)
+            recognizer.decode(stream)
+            text = str(stream.result.text).strip()
+            detected = str(getattr(stream.result, "lang", "") or language)
+
+        model_label = "sherpa-onnx Parakeet v3 (CPU)" if kind == "parakeet" else f"sherpa-onnx Whisper ({language.upper()}, CPU)"
+        return ASRResult(
+            text=text,
+            words=[],
+            language=detected or language,
+            model_name=model_label,
+            duration_sec=duration,
+        )
+
+    def close(self) -> None:
+        with self._lock:
+            self._parakeet = None
+            self._whisper = None
+            self._whisper_lang = ""
+
+
+def _find_onnx(folder: Path, prefix: str) -> Path:
+    candidates = sorted(folder.glob(f"*{prefix}*.int8.onnx")) or sorted(folder.glob(f"*{prefix}*.onnx"))
+    if not candidates:
+        raise FileNotFoundError(f"Не найден файл *{prefix}*.onnx в {folder}")
+    return candidates[0]
+
+
+def _find_tokens(folder: Path) -> Path:
+    candidates = sorted(folder.glob("*tokens*.txt"))
+    if not candidates:
+        raise FileNotFoundError(f"Не найден tokens.txt в {folder}")
+    return candidates[0]
+
+
+def _read_wav_float32(wav_path: Path):
+    import numpy as np
+
+    with wave.open(str(wav_path), "rb") as wf:
+        sr = wf.getframerate()
+        n = wf.getnframes()
+        raw = wf.readframes(n)
+    samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    duration = n / float(sr) if sr else 0.0
+    return samples, sr, duration

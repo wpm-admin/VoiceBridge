@@ -2,14 +2,21 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = PROJECT_ROOT / "data"
-MODELS_DIR = PROJECT_ROOT / "models"
-TMP_DIR = DATA_DIR / "tmp"
+
+
+def _env_path(var_name: str, default: Path) -> Path:
+    raw = os.environ.get(var_name, "").strip()
+    return Path(raw) if raw else default
+
+
+DATA_DIR = _env_path("VOICEBRIDGE_DATA_DIR", PROJECT_ROOT / "data")
+MODELS_DIR = _env_path("VOICEBRIDGE_MODELS_DIR", PROJECT_ROOT / "models")
+TMP_DIR = _env_path("VOICEBRIDGE_TMP_DIR", DATA_DIR / "tmp")
 
 SETTINGS_FILE = DATA_DIR / "settings.json"
 PRESETS_FILE = DATA_DIR / "presets.json"
@@ -20,11 +27,70 @@ SUPPORTED_LANGUAGES: dict[str, str] = {
     "auto": "Auto",
     "ru": "Russian (RU)",
     "en": "English (EN)",
+    "it": "Italian (IT)",
     "fr": "French (FR)",
     "de": "German (DE)",
     "ja": "Japanese (JA)",
     "zh": "Chinese (ZH)",
 }
+
+LANGUAGE_ENGLISH_NAMES: dict[str, str] = {
+    "ru": "Russian",
+    "en": "English",
+    "it": "Italian",
+    "fr": "French",
+    "de": "German",
+    "ja": "Japanese",
+    "zh": "Simplified Chinese",
+}
+
+
+@dataclass
+class ModeConfig:
+    """Primary dictation controls: Speech language + Translate toggle + Target + Cleanup."""
+
+    source_lang: str = "auto"  # "auto" | "ru" | "en" | "it" | "fr" | "de" | "ja" | "zh"
+    translate_enabled: bool = False
+    target_lang: str = "en"  # used only when translate_enabled is True
+    cleanup_enabled: bool = True
+    style_prompt: str = ""
+    temperature: float = 0.15
+    use_dictionary: bool = True
+
+    @property
+    def effective_target_lang(self) -> str:
+        if not self.translate_enabled:
+            return "same"
+        return self.target_lang or "en"
+
+    def hud_label(self) -> str:
+        src = "Auto" if self.source_lang == "auto" else self.source_lang.upper()
+        if self.translate_enabled:
+            tgt = (self.target_lang or "en").upper()
+            return f"{src} → {tgt}"
+        if self.cleanup_enabled:
+            return f"{src} · чист."
+        return src
+
+    def display_name(self) -> str:
+        if self.translate_enabled:
+            return self.hud_label()
+        if self.cleanup_enabled:
+            return f"{self.hud_label().replace(' · чист.', '')} (очистка)"
+        return f"{self.hud_label()} (как есть)"
+
+    def to_preset(self) -> "Preset":
+        return Preset(
+            id=f"mode_{self.source_lang}_{self.effective_target_lang}_{int(self.cleanup_enabled)}",
+            name=self.display_name(),
+            short_label=self.hud_label(),
+            source_lang=self.source_lang,
+            target_lang=self.effective_target_lang,
+            system_prompt=self.style_prompt,
+            temperature=self.temperature,
+            use_dictionary=self.use_dictionary,
+            use_llm=self.translate_enabled or self.cleanup_enabled,
+        )
 
 
 @dataclass
@@ -51,9 +117,11 @@ class DictionaryRule:
 
 @dataclass
 class AppSettings:
-    # LLM server (portable llama.cpp CPU-only -> 0 VRAM; also attaches to running ik_llama.cpp)
+    # LLM server (portable llama.cpp CPU-only by default -> 0 VRAM; Vulkan optional)
     llama_server_exe: str = str(PROJECT_ROOT / "bin" / "llama-cpu" / "llama-server.exe")
     llm_model_path: str = str(MODELS_DIR / "HY-MT1.5-1.8B-Q8_0.gguf")
+    llm_backend: str = "cpu"  # "cpu" | "vulkan"
+    llm_model_kind: str = "auto"  # "auto" | "mt" | "instruct"
     llm_host: str = "127.0.0.1"
     llm_port: int = 18080
     llm_threads: int = max(4, min(14, (os.cpu_count() or 8) - 2))
@@ -61,10 +129,11 @@ class AppSettings:
     llm_auto_start: bool = True
     llm_startup_timeout_sec: int = 90
     llm_request_timeout_sec: int = 120
+    local_only: bool = True
 
-    # ASR (FluidVoice Parakeet TDT v3 by default, CPU-only -> 0 VRAM)
-    asr_provider: str = "parakeet"  # "parakeet" | "gigaam" (future: "whisper")
-    asr_device: str = "cpu"  # "cpu" | "cuda"
+    # ASR ("auto" routes between fast Parakeet and forced-language Whisper when available)
+    asr_provider: str = "auto"  # "auto" | "parakeet" | "sherpa_onnx" | "whisper_cpp"
+    asr_device: str = "cpu"  # "cpu" | "cuda" | "vulkan"
     parakeet_model_path: str = (
         r"D:\Program Files\FluidVoice\data\SpeechModels\parakeet-cpp\tdt-0.6b-v3-q8_0.gguf"
     )
@@ -74,7 +143,17 @@ class AppSettings:
     parakeet_cuda_dir: str = (
         r"D:\Program Files\FluidVoice\data\FluidVoiceData\Runtimes\parakeet-cpp\parakeet-v0.4.0\cuda"
     )
+    sherpa_parakeet_dir: str = str(MODELS_DIR / "sherpa-parakeet-tdt-0.6b-v3-int8")
+    sherpa_whisper_dir: str = str(MODELS_DIR / "sherpa-whisper-turbo-int8")
+    whisper_cli_exe: str = str(PROJECT_ROOT / "bin" / "whisper-cpp" / "whisper-cli.exe")
+    whisper_model_path: str = str(MODELS_DIR / "ggml-large-v3-turbo-q5_0.bin")
     mpv_path: str = r"D:\Program Files\MPV\mpv.com"
+
+    # Primary dictation mode UX
+    source_lang: str = "auto"
+    translate_enabled: bool = False
+    target_lang: str = "en"
+    cleanup_enabled: bool = True
 
     # Dictation UX
     hotkey: str = "<alt>+<win>"
@@ -89,6 +168,14 @@ class AppSettings:
     @property
     def llm_base_url(self) -> str:
         return f"http://{self.llm_host}:{self.llm_port}/v1"
+
+    def current_mode(self) -> ModeConfig:
+        return ModeConfig(
+            source_lang=self.source_lang or "auto",
+            translate_enabled=bool(self.translate_enabled),
+            target_lang=self.target_lang or "en",
+            cleanup_enabled=bool(self.cleanup_enabled),
+        )
 
     def extra_known_models(self) -> list[str]:
         candidates = [
@@ -125,7 +212,7 @@ def default_presets() -> list[Preset]:
             name="Очистка RU",
             short_label="Clean RU",
             source_lang="ru",
-            target_lang="ru",
+            target_lang="same",
             system_prompt=(
                 "You are a speech dictation cleanup editor. "
                 "Clean the Russian transcript: remove filler sounds/words (ээ, бе, ме, хм, ну, типа, как бы), "
@@ -176,6 +263,17 @@ def default_presets() -> list[Preset]:
                 "Remove filler words (uh, um, erm, like, you know) and translate into natural, clear Russian. "
                 "Keep technical terms, code identifiers, and proper names accurate. "
                 "Return ONLY the final Russian text, with no notes, labels, or quotes."
+            ),
+            temperature=0.15,
+        ),
+        Preset(
+            id="ru_to_it",
+            name="RU → IT (перевод)",
+            short_label="RU → IT",
+            source_lang="ru",
+            target_lang="it",
+            system_prompt=(
+                "Translate the following segment into Italian, without additional explanation."
             ),
             temperature=0.15,
         ),

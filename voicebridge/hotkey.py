@@ -3,8 +3,6 @@ from __future__ import annotations
 import threading
 from typing import Callable
 
-from pynput import keyboard
-
 _MOD_ALIASES: dict[str, str] = {
     "alt": "alt",
     "lalt": "alt",
@@ -38,7 +36,7 @@ def parse_modifier_chord(combo: str) -> frozenset[str] | None:
     return frozenset(mods) if len(mods) >= 2 else None
 
 
-def _key_to_modifier(key: keyboard.Key | keyboard.KeyCode) -> str | None:
+def _key_to_modifier(key, keyboard) -> str | None:
     if key in (keyboard.Key.alt, keyboard.Key.alt_l, keyboard.Key.alt_r, keyboard.Key.alt_gr):
         return "alt"
     if key in (keyboard.Key.cmd, keyboard.Key.cmd_l, keyboard.Key.cmd_r):
@@ -76,7 +74,7 @@ class GlobalHotkeyManager:
     def __init__(self, on_trigger: Callable[[], None]) -> None:
         self._on_trigger = on_trigger
         self._lock = threading.Lock()
-        self._listener: keyboard.Listener | keyboard.GlobalHotKeys | None = None
+        self._listener = None
         self._current_combo = ""
 
     @property
@@ -89,11 +87,13 @@ class GlobalHotkeyManager:
         if not combo:
             self.stop()
             return
+        from pynput import keyboard
+
         with self._lock:
             self._stop_locked()
             chord = parse_modifier_chord(combo)
             if chord is not None:
-                listener = self._create_chord_listener(chord)
+                listener = self._create_chord_listener(chord, keyboard)
             else:
                 normalized = _normalize_global_combo(combo)
                 listener = keyboard.GlobalHotKeys({normalized: self._on_trigger})
@@ -102,13 +102,13 @@ class GlobalHotkeyManager:
             self._listener = listener
             self._current_combo = combo
 
-    def _create_chord_listener(self, target: frozenset[str]) -> keyboard.Listener:
+    def _create_chord_listener(self, target: frozenset[str], keyboard):
         pressed: set[str] = set()
         armed = True
 
-        def on_press(key: keyboard.Key | keyboard.KeyCode) -> None:
+        def on_press(key) -> None:
             nonlocal armed
-            mod = _key_to_modifier(key)
+            mod = _key_to_modifier(key, keyboard)
             if mod is None:
                 return
             pressed.add(mod)
@@ -116,9 +116,9 @@ class GlobalHotkeyManager:
                 armed = False
                 self._on_trigger()
 
-        def on_release(key: keyboard.Key | keyboard.KeyCode) -> None:
+        def on_release(key) -> None:
             nonlocal armed
-            mod = _key_to_modifier(key)
+            mod = _key_to_modifier(key, keyboard)
             if mod is None:
                 return
             pressed.discard(mod)

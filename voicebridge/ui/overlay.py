@@ -11,11 +11,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..config import Preset
+from ..config import SUPPORTED_LANGUAGES, ModeConfig
 
 
 class _DotsMeter(QWidget):
-    """Compact 8-dot indicator matching FluidVoice's floating pill aesthetic."""
+    """Compact 8-dot indicator matching a minimal floating pill aesthetic."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -85,7 +85,7 @@ class FloatingOverlay(QWidget):
     """Minimal dark floating pill overlay (draggable, always on top)."""
 
     toggle_record = Signal()
-    preset_selected = Signal(str)
+    mode_changed = Signal(object)  # ModeConfig
     open_main = Signal()
     copy_last = Signal()
     hide_requested = Signal()
@@ -103,8 +103,7 @@ class FloatingOverlay(QWidget):
 
         self._drag_offset: QPoint | None = None
         self._state = "idle"
-        self._presets: list[Preset] = []
-        self._active_preset_id = ""
+        self._mode = ModeConfig()
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 8, 12, 8)
@@ -119,9 +118,9 @@ class FloatingOverlay(QWidget):
 
         self.dots = _DotsMeter(self)
 
-        self.preset_btn = QPushButton("RU → EN* ⌄")
-        self.preset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.preset_btn.setStyleSheet(
+        self.mode_btn = QPushButton("Auto · чист. ⌄")
+        self.mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mode_btn.setStyleSheet(
             """
             QPushButton {
                 background: transparent;
@@ -135,7 +134,7 @@ class FloatingOverlay(QWidget):
             QPushButton:hover { background: rgba(255,255,255,0.08); }
             """
         )
-        self.preset_btn.clicked.connect(self._show_preset_menu)
+        self.mode_btn.clicked.connect(self._show_mode_menu)
 
         self.more_btn = QPushButton("•••")
         self.more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -158,7 +157,7 @@ class FloatingOverlay(QWidget):
         layout.addWidget(self.mic_btn)
         layout.addWidget(self.dots)
         layout.addSpacing(4)
-        layout.addWidget(self.preset_btn)
+        layout.addWidget(self.mode_btn)
         layout.addWidget(self.more_btn)
 
         self.adjustSize()
@@ -202,29 +201,38 @@ class FloatingOverlay(QWidget):
             """
         )
 
-    def set_presets(self, presets: list[Preset], active_id: str) -> None:
-        self._presets = [p for p in presets if not p.is_subtitle_preset]
-        self._active_preset_id = active_id
-        self._refresh_preset_label()
+    def set_mode(self, mode: ModeConfig) -> None:
+        self._mode = ModeConfig(
+            source_lang=mode.source_lang,
+            translate_enabled=mode.translate_enabled,
+            target_lang=mode.target_lang,
+            cleanup_enabled=mode.cleanup_enabled,
+        )
+        self._refresh_mode_label()
 
-    def _refresh_preset_label(self) -> None:
-        label = "Preset"
-        for p in self._presets:
-            if p.id == self._active_preset_id:
-                label = p.short_label or p.name
-                break
+    def _emit_mode_update(self, **kwargs) -> None:
+        updated = ModeConfig(
+            source_lang=kwargs.get("source_lang", self._mode.source_lang),
+            translate_enabled=kwargs.get("translate_enabled", self._mode.translate_enabled),
+            target_lang=kwargs.get("target_lang", self._mode.target_lang),
+            cleanup_enabled=kwargs.get("cleanup_enabled", self._mode.cleanup_enabled),
+        )
+        self.set_mode(updated)
+        self.mode_changed.emit(updated)
+
+    def _refresh_mode_label(self) -> None:
         if self._state == "recording":
-            self.preset_btn.setText("Запись…")
+            self.mode_btn.setText("Запись…")
         elif self._state == "transcribing":
-            self.preset_btn.setText("ASR…")
+            self.mode_btn.setText("ASR…")
         elif self._state == "translating":
-            self.preset_btn.setText("LLM…")
+            self.mode_btn.setText("MT…")
         elif self._state == "done":
-            self.preset_btn.setText("Готово ✓")
+            self.mode_btn.setText("Готово ✓")
         elif self._state == "error":
-            self.preset_btn.setText("Ошибка")
+            self.mode_btn.setText("Ошибка")
         else:
-            self.preset_btn.setText(f"{label} ⌄")
+            self.mode_btn.setText(f"{self._mode.hud_label()} ⌄")
         self.adjustSize()
 
     def set_state(self, state: str, tooltip: str = "") -> None:
@@ -233,7 +241,7 @@ class FloatingOverlay(QWidget):
         self.dots.set_state(state)
         if tooltip:
             self.setToolTip(tooltip)
-        self._refresh_preset_label()
+        self._refresh_mode_label()
         if state in ("done", "error"):
             self._reset_timer.start(2200)
         else:
@@ -242,14 +250,49 @@ class FloatingOverlay(QWidget):
     def set_level(self, level: float) -> None:
         self.dots.set_level(level)
 
-    def _show_preset_menu(self) -> None:
+    def _show_mode_menu(self) -> None:
         menu = QMenu(self)
-        for p in self._presets:
-            act = menu.addAction(p.name)
+
+        src_menu = menu.addMenu(f"Язык речи: {SUPPORTED_LANGUAGES.get(self._mode.source_lang, self._mode.source_lang)}")
+        for code, lbl in SUPPORTED_LANGUAGES.items():
+            act = src_menu.addAction(lbl)
             act.setCheckable(True)
-            act.setChecked(p.id == self._active_preset_id)
-            act.triggered.connect(lambda _checked=False, pid=p.id: self.preset_selected.emit(pid))
-        menu.exec(self.preset_btn.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 6)))
+            act.setChecked(self._mode.source_lang == code)
+            act.triggered.connect(lambda _c=False, c=code: self._emit_mode_update(source_lang=c))
+
+        menu.addSeparator()
+
+        tr_act = menu.addAction("Переводить")
+        tr_act.setCheckable(True)
+        tr_act.setChecked(self._mode.translate_enabled)
+        tr_act.triggered.connect(
+            lambda checked=False: self._emit_mode_update(translate_enabled=bool(checked))
+        )
+
+        tgt_menu = menu.addMenu(
+            f"На какой язык: {SUPPORTED_LANGUAGES.get(self._mode.target_lang, self._mode.target_lang)}"
+        )
+        tgt_menu.setEnabled(self._mode.translate_enabled)
+        for code, lbl in SUPPORTED_LANGUAGES.items():
+            if code == "auto":
+                continue
+            act = tgt_menu.addAction(lbl)
+            act.setCheckable(True)
+            act.setChecked(self._mode.target_lang == code)
+            act.triggered.connect(
+                lambda _c=False, c=code: self._emit_mode_update(target_lang=c, translate_enabled=True)
+            )
+
+        menu.addSeparator()
+
+        cl_act = menu.addAction("Очищать речь (паразиты)")
+        cl_act.setCheckable(True)
+        cl_act.setChecked(self._mode.cleanup_enabled)
+        cl_act.triggered.connect(
+            lambda checked=False: self._emit_mode_update(cleanup_enabled=bool(checked))
+        )
+
+        menu.exec(self.mode_btn.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 6)))
 
     def _show_more_menu(self) -> None:
         menu = QMenu(self)
