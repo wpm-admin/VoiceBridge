@@ -12,3 +12,4 @@ models/
 .env
 .env.*
 config.local.json
+AGENTS.local.md
