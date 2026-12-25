@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import sys
 import threading
 from pathlib import Path
@@ -37,15 +38,32 @@ from .overlay import FloatingOverlay
 from .theme import DARK_QSS
 
 
-def _make_tray_icon() -> QIcon:
+def _set_windows_app_id() -> None:
+    """Assign an explicit AppUserModelID so Windows taskbar shows VoiceBridge's icon, not Python's."""
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("VoiceBridge.Desktop.App")
+    except Exception:
+        pass
+
+
+def _load_app_icon() -> QIcon:
+    assets_dir = Path(__file__).resolve().parent.parent / "assets"
+    for name in ("icon.ico", "icon.png"):
+        p = assets_dir / name
+        if p.exists():
+            icon = QIcon(str(p))
+            if not icon.isNull():
+                return icon
     pix = QPixmap(64, 64)
     pix.fill(Qt.GlobalColor.transparent)
     p = QPainter(pix)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setBrush(QColor("#112122"))
-    p.setPen(QColor("#2dd4bf"))
+    p.setBrush(QColor("#ff922b"))
+    p.setPen(QColor("#ffe8bf"))
     p.drawRoundedRect(4, 4, 56, 56, 16, 16)
-    p.setBrush(QColor("#2dd4bf"))
+    p.setBrush(QColor("#fffdf9"))
     p.setPen(Qt.PenStyle.NoPen)
     bars = [(18, 22, 6, 20), (29, 14, 6, 36), (40, 24, 6, 16)]
     for x, y, w, h in bars:
@@ -90,7 +108,7 @@ class VoiceBridgeController:
         self._busy_files = False
         self._last_text = ""
 
-        self.icon = _make_tray_icon()
+        self.icon = _load_app_icon()
         self.app.setWindowIcon(self.icon)
 
         self.window = MainWindow(self.settings, self.presets, self.rules)
@@ -482,7 +500,9 @@ class VoiceBridgeController:
 
 
 def main() -> int:
+    _set_windows_app_id()
     app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
     controller = VoiceBridgeController(app)
     app.aboutToQuit.connect(controller.llm.shutdown_if_owned)
     return app.exec()

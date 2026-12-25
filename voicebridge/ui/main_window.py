@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -79,8 +80,8 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} v{__version__}")
-        self.resize(1040, 680)
-        self.setMinimumSize(860, 560)
+        self.resize(1120, 680)
+        self.setMinimumSize(940, 560)
 
         self._allow_close = False
         self._settings = settings
@@ -93,11 +94,11 @@ class MainWindow(QMainWindow):
 
         central = QWidget()
         self.setCentralWidget(central)
-        root = QHBoxLayout(central)
+        root = QVBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        root.addWidget(self._build_sidebar())
+        root.addWidget(self._build_topbar())
 
         self.stack = QStackedWidget()
         root.addWidget(self.stack, 1)
@@ -126,23 +127,30 @@ class MainWindow(QMainWindow):
         self.hide()
         self.minimized_to_tray.emit()
 
-    # ---------- Sidebar ----------
-    def _build_sidebar(self) -> QWidget:
+    # ---------- Top bar (macOS-style horizontal navigation) ----------
+    def _build_topbar(self) -> QWidget:
         bar = QWidget()
-        bar.setObjectName("Sidebar")
-        bar.setFixedWidth(210)
-        lay = QVBoxLayout(bar)
-        lay.setContentsMargins(14, 18, 14, 16)
+        bar.setObjectName("TopBar")
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(16, 10, 16, 10)
         lay.setSpacing(6)
 
+        # Brand icon + name
+        icon_lbl = QLabel()
+        assets_dir = Path(__file__).resolve().parent.parent / "assets"
+        icon_path = assets_dir / "icon.png"
+        if icon_path.exists():
+            icon_lbl.setPixmap(QIcon(str(icon_path)).pixmap(26, 26))
         brand = QLabel("VoiceBridge")
         brand.setObjectName("BrandLabel")
-        self.sidebar_sub_lbl = QLabel(f"v{__version__} · Local CPU")
-        self.sidebar_sub_lbl.setObjectName("MutedText")
+        self.sidebar_sub_lbl = QLabel(f"v{__version__}")
+        self.sidebar_sub_lbl.setObjectName("VersionBadge")
+        lay.addWidget(icon_lbl)
         lay.addWidget(brand)
         lay.addWidget(self.sidebar_sub_lbl)
-        lay.addSpacing(14)
+        lay.addSpacing(10)
 
+        # Horizontal navigation tabs
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
         self.nav_buttons: list[QPushButton] = []
@@ -166,9 +174,8 @@ class MainWindow(QMainWindow):
 
         lay.addStretch(1)
 
-        self.sidebar_server_lbl = QLabel("● LLM: проверка…")
+        self.sidebar_server_lbl = QLabel("● Переводчик: проверка…")
         self.sidebar_server_lbl.setObjectName("MutedText")
-        self.sidebar_server_lbl.setWordWrap(True)
         lay.addWidget(self.sidebar_server_lbl)
         return bar
 
@@ -191,7 +198,7 @@ class MainWindow(QMainWindow):
         s_lay.setSpacing(8)
 
         hdr = QHBoxLayout()
-        self.srv_title_lbl = QLabel("LLM-сервер (llama.cpp · CPU / 0 VRAM)")
+        self.srv_title_lbl = QLabel("Переводчик текста")
         self.srv_title_lbl.setStyleSheet("font-weight: 650; font-size: 14px;")
         self.srv_badge = QLabel("Проверка…")
         self.srv_badge.setStyleSheet(
@@ -202,18 +209,23 @@ class MainWindow(QMainWindow):
         hdr.addWidget(self.srv_badge)
         s_lay.addLayout(hdr)
 
-        self.srv_info = QLabel("—")
+        self.srv_info = QLabel("Нужен только если включена галочка «Переводить».")
         self.srv_info.setObjectName("MutedText")
         self.srv_info.setWordWrap(True)
         s_lay.addWidget(self.srv_info)
 
         s_btns = QHBoxLayout()
-        btn_check = QPushButton("Проверить")
+        btn_check = QPushButton("Обновить статус")
+        btn_check.setToolTip("Проверить, запущен ли переводчик на этом компьютере.")
         btn_check.clicked.connect(self.server_check_requested.emit)
-        btn_start = QPushButton("Подключить / Запустить")
+        btn_start = QPushButton("Включить переводчик")
         btn_start.setObjectName("PrimaryBtn")
+        btn_start.setToolTip("Запустит локальный переводчик (или подключится к уже запущенному).")
         btn_start.clicked.connect(self.server_start_requested.emit)
-        self.btn_stop_srv = QPushButton("Остановить (только свой)")
+        self.btn_stop_srv = QPushButton("Выключить")
+        self.btn_stop_srv.setToolTip(
+            "Выключит переводчик, только если его запустил сам VoiceBridge (чужие программы не тронет)."
+        )
         self.btn_stop_srv.clicked.connect(self.server_stop_requested.emit)
         s_btns.addWidget(btn_check)
         s_btns.addWidget(btn_start)
@@ -231,7 +243,7 @@ class MainWindow(QMainWindow):
 
         row = QHBoxLayout()
         self.mode_src_combo = QComboBox()
-        self.mode_src_combo.setMinimumWidth(135)
+        self.mode_src_combo.setMinimumWidth(115)
         for code, lbl in SUPPORTED_LANGUAGES.items():
             self.mode_src_combo.addItem(lbl, code)
         self.mode_src_combo.currentIndexChanged.connect(self._on_mode_control_changed)
@@ -240,7 +252,7 @@ class MainWindow(QMainWindow):
         self.mode_translate_chk.toggled.connect(self._on_mode_control_changed)
 
         self.mode_tgt_combo = QComboBox()
-        self.mode_tgt_combo.setMinimumWidth(135)
+        self.mode_tgt_combo.setMinimumWidth(115)
         for code, lbl in SUPPORTED_LANGUAGES.items():
             if code != "auto":
                 self.mode_tgt_combo.addItem(lbl, code)
@@ -263,6 +275,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self.mode_tgt_combo)
         row.addSpacing(8)
         row.addWidget(self.mode_cleanup_chk)
+        row.addSpacing(12)
         row.addStretch(1)
         row.addWidget(self.btn_record)
         r_lay.addLayout(row)
@@ -301,16 +314,16 @@ class MainWindow(QMainWindow):
 
         self.last_raw_edit = QPlainTextEdit()
         self.last_raw_edit.setReadOnly(True)
-        self.last_raw_edit.setPlaceholderText("Сырая транскрибация (ASR)…")
+        self.last_raw_edit.setPlaceholderText("Текст, который услышала программа…")
         self.last_raw_edit.setMaximumHeight(95)
 
         self.last_final_edit = QPlainTextEdit()
         self.last_final_edit.setReadOnly(True)
-        self.last_final_edit.setPlaceholderText("Готовый очищенный/переведённый текст…")
+        self.last_final_edit.setPlaceholderText("Готовый очищенный или переведённый текст…")
 
-        l_lay.addWidget(QLabel("ASR:"))
+        l_lay.addWidget(QLabel("Распознано:"))
         l_lay.addWidget(self.last_raw_edit)
-        l_lay.addWidget(QLabel("Итог:"))
+        l_lay.addWidget(QLabel("Готовый текст:"))
         l_lay.addWidget(self.last_final_edit, 1)
         lay.addWidget(last_card, 1)
         return page
@@ -417,7 +430,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.hist_search)
 
         self.hist_table = QTableWidget(0, 4)
-        self.hist_table.setHorizontalHeaderLabels(["Время", "Пресет", "ASR", "Итог"])
+        self.hist_table.setHorizontalHeaderLabels(["Время", "Режим", "Распознано", "Готовый текст"])
         self.hist_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.hist_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.hist_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -453,10 +466,10 @@ class MainWindow(QMainWindow):
         tx_row = QHBoxLayout()
         self.hist_raw_view = QPlainTextEdit()
         self.hist_raw_view.setReadOnly(True)
-        self.hist_raw_view.setPlaceholderText("Сырой текст ASR…")
+        self.hist_raw_view.setPlaceholderText("Распознанный текст…")
         self.hist_final_view = QPlainTextEdit()
         self.hist_final_view.setReadOnly(True)
-        self.hist_final_view.setPlaceholderText("Итоговый текст…")
+        self.hist_final_view.setPlaceholderText("Готовый текст…")
         tx_row.addWidget(self.hist_raw_view)
         tx_row.addWidget(self.hist_final_view)
         dl.addLayout(tx_row)
@@ -757,24 +770,31 @@ class MainWindow(QMainWindow):
     # ---------- Sync helpers ----------
     def update_server_status(self, st: ServerStatus) -> None:
         if st.state == "ready_external":
-            badge, color = "Внешний (не закроем)", "#38bdf8"
+            badge, color = "Подключён (внешний)", "#38bdf8"
+            hint = "Работает через уже запущенный переводчик на этом ПК (при выходе мы его не закроем)."
         elif st.state == "ready_owned":
-            badge, color = "Запущен VoiceBridge", "#34d399"
+            badge, color = "Включён", "#34d399"
+            hint = "Переводчик готов к работе."
         elif st.state == "starting":
-            badge, color = "Запускается…", "#fbbf24"
+            badge, color = "Загружается…", "#fbbf24"
+            hint = "Загружаю модель перевода — это займёт пару секунд…"
         elif st.state == "error":
             badge, color = "Ошибка", "#f87171"
+            hint = st.message or "Не удалось запустить переводчик."
         else:
-            badge, color = "Остановлен", "#9ba5b0"
+            badge, color = "Выключен", "#9ba5b0"
+            hint = "Выключен (включается автоматически, когда нужна галочка «Переводить»)."
 
         self.srv_badge.setText(badge)
         self.srv_badge.setStyleSheet(
             f"background: #1b2228; border: 1px solid {color}; color: {color}; "
             "border-radius: 10px; padding: 3px 10px; font-size: 12px; font-weight: 600;"
         )
-        model_info = f" · модель: {st.active_model}" if st.active_model else ""
-        self.srv_info.setText(f"{st.base_url}{model_info}\n{st.message}")
-        self.sidebar_server_lbl.setText(f"● LLM: {badge}")
+        model_info = f"Модель: {st.active_model}" if st.active_model else ""
+        tech = " · ".join(x for x in (model_info, st.base_url) if x)
+        self.srv_info.setText(f"{hint}\n{tech}" if tech else hint)
+        self.sidebar_server_lbl.setText(f"● {badge}")
+        self.sidebar_server_lbl.setToolTip(f"Переводчик: {badge}")
         self.sidebar_server_lbl.setStyleSheet(f"color: {color}; font-size: 12px;")
         self.btn_stop_srv.setEnabled(st.we_started and st.state in ("ready_owned", "starting"))
 
@@ -783,11 +803,11 @@ class MainWindow(QMainWindow):
             self.btn_record.setText("Остановить запись")
             self.asr_state_lbl.setText(message or "Идёт запись с микрофона…")
         elif state == "transcribing":
-            self.btn_record.setText("Обработка…")
-            self.asr_state_lbl.setText(message or "Распознавание речи (ASR)…")
+            self.btn_record.setText("Распознаю…")
+            self.asr_state_lbl.setText(message or "Превращаю речь в текст…")
         elif state == "translating":
-            self.btn_record.setText("Перевод…")
-            self.asr_state_lbl.setText(message or "Очистка и перевод (LLM)…")
+            self.btn_record.setText("Перевожу…")
+            self.asr_state_lbl.setText(message or "Очищаю и перевожу текст…")
         elif state == "error":
             self.btn_record.setText("Начать запись")
             self.asr_state_lbl.setText(message or "Ошибка")
@@ -800,9 +820,10 @@ class MainWindow(QMainWindow):
         self.last_final_edit.setPlainText(entry.final_text)
 
     def set_server_backend_label(self, label: str) -> None:
-        self.srv_title_lbl.setText(f"LLM-сервер ({label})")
-        short = "Vulkan GPU" if "Vulkan" in label else "Local CPU"
-        self.sidebar_sub_lbl.setText(f"v{__version__} · {short}")
+        short = "на видеокарте (Vulkan)" if "Vulkan" in label else "локально · без нагрузки на видеокарту"
+        self.srv_title_lbl.setText(f"Переводчик текста · {short}")
+        self.srv_title_lbl.setToolTip(f"Технический движок: {label}")
+        self.sidebar_sub_lbl.setText(f"v{__version__}")
 
     def set_asr_capabilities(self, supports_forced_lang: bool) -> None:
         self._asr_supports_forced_lang = bool(supports_forced_lang)
@@ -832,11 +853,11 @@ class MainWindow(QMainWindow):
         cl = self.mode_cleanup_chk.isChecked()
         parts: list[str] = []
         if src != "auto" and not self._asr_supports_forced_lang:
-            parts.append("Активный ASR (Parakeet) работает только в авторежиме языка — для фиксации подключите Whisper/sherpa-onnx.")
+            parts.append("Активный движок распознавания (Parakeet) определяет язык сам — для жёсткого выбора языка подключите Whisper.")
         if not tr and cl:
             kind = detect_model_kind(self._settings.llm_model_path, override=self._settings.llm_model_kind)
             if kind == "mt":
-                parts.append("Очистка: regex (0 мс), без вызова MT-модели (чтобы не переводила).")
+                parts.append("Очистка: быстрый фильтр (0 мс), без вызова модели перевода.")
         self.mode_hint_lbl.setText(" ".join(parts) or "Перевод выкл. → текст останется на языке речи.")
 
     def _on_mode_control_changed(self, *_args) -> None:

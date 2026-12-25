@@ -9,16 +9,24 @@ QMainWindow, QDialog {
     background-color: #0e1113;
 }
 
-#Sidebar {
+#TopBar {
     background-color: #13171a;
-    border-right: 1px solid #22282e;
+    border-bottom: 1px solid #22282e;
 }
 
 #BrandLabel {
-    font-size: 17px;
+    font-size: 16px;
     font-weight: 700;
     color: #f0f6fc;
-    padding: 4px 0px;
+    padding: 0px;
+}
+
+#VersionBadge {
+    color: #8b949e;
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 6px;
+    background-color: #1c2227;
 }
 
 #SectionTitle {
@@ -36,9 +44,10 @@ QMainWindow, QDialog {
 QPushButton#NavBtn {
     background: transparent;
     border: none;
+    border-bottom: 2px solid transparent;
     border-radius: 8px;
-    text-align: left;
-    padding: 9px 12px;
+    text-align: center;
+    padding: 6px 10px;
     color: #b1bac4;
     font-weight: 500;
 }
@@ -50,8 +59,8 @@ QPushButton#NavBtn:hover {
 
 QPushButton#NavBtn:checked {
     background-color: #1c2628;
-    color: #4de2cf;
-    border-left: 3px solid #2dd4bf;
+    color: #ffb347;
+    border-bottom: 2px solid #ff922b;
     font-weight: 600;
 }
 

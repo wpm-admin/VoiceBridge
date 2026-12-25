@@ -224,9 +224,9 @@ class FloatingOverlay(QWidget):
         if self._state == "recording":
             self.mode_btn.setText("Запись…")
         elif self._state == "transcribing":
-            self.mode_btn.setText("ASR…")
+            self.mode_btn.setText("Текст…")
         elif self._state == "translating":
-            self.mode_btn.setText("MT…")
+            self.mode_btn.setText("Перевод…")
         elif self._state == "done":
             self.mode_btn.setText("Готово ✓")
         elif self._state == "error":
