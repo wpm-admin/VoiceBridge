@@ -168,11 +168,11 @@ class MainWindow(QMainWindow):
         b_lay.addSpacing(8)
 
         is_gpu = (self._settings.llm_backend or "cpu").strip().lower() == "vulkan"
-        self.btn_compute_toggle = QPushButton("GPU" if is_gpu else "CPU")
+        self.btn_compute_toggle = QPushButton("Режим: GPU" if is_gpu else "Режим: CPU")
         self.btn_compute_toggle.setObjectName("ComputeBtn")
         self.btn_compute_toggle.setCheckable(True)
         self.btn_compute_toggle.setChecked(is_gpu)
-        self.btn_compute_toggle.setFixedWidth(56)
+        self.btn_compute_toggle.setMinimumWidth(104)
         self.btn_compute_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_compute_toggle.setToolTip(
             "Режим вычислений: CPU (0 VRAM — удобно во время игр) / GPU (Vulkan — быстрее на видеокарте)."
@@ -874,14 +874,14 @@ class MainWindow(QMainWindow):
 
     def _on_compute_toggled(self, checked: bool) -> None:
         mode = "vulkan" if checked else "cpu"
-        self.btn_compute_toggle.setText("GPU" if checked else "CPU")
+        self.btn_compute_toggle.setText("Режим: GPU" if checked else "Режим: CPU")
         self.compute_mode_changed.emit(mode)
 
     def sync_compute_button(self, backend: str) -> None:
         is_gpu = (backend or "cpu").strip().lower() == "vulkan"
         self.btn_compute_toggle.blockSignals(True)
         self.btn_compute_toggle.setChecked(is_gpu)
-        self.btn_compute_toggle.setText("GPU" if is_gpu else "CPU")
+        self.btn_compute_toggle.setText("Режим: GPU" if is_gpu else "Режим: CPU")
         self.btn_compute_toggle.blockSignals(False)
 
     def _apply_mic_label_color(self) -> None:
@@ -933,7 +933,7 @@ class MainWindow(QMainWindow):
         model_info = f"Модель: {st.active_model}" if st.active_model else ""
         tech = " · ".join(x for x in (model_info, st.base_url) if x)
         self.srv_info.setText(f"{hint}\n{tech}" if tech else hint)
-        self.sidebar_server_lbl.setText(f"{sym} {badge}")
+        self.sidebar_server_lbl.setText(f"{sym} Переводчик: {badge.lower()}")
         self.sidebar_server_lbl.setToolTip(f"Переводчик: {badge}")
         self.sidebar_server_lbl.setStyleSheet(f"color: {color}; font-size: 12px; font-weight: 600;")
         self.btn_stop_srv.setEnabled(st.we_started and st.state in ("ready_owned", "starting"))
