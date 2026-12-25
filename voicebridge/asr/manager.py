@@ -120,6 +120,11 @@ class ASRManager:
             self._keys[provider_id] = key
             return prov
 
+    def warmup(self, language: str = "auto") -> None:
+        """Pre-load the active ASR model in memory so the first dictation is instant."""
+        provider = self.get_provider(language=language)
+        provider.load()
+
     def transcribe_wav(self, wav_path: Path, language: str = "auto") -> ASRResult:
         provider = self.get_provider(language=language)
         return provider.transcribe_wav(wav_path, language=language)

@@ -72,8 +72,12 @@ class SherpaOnnxProvider:
             return self._parakeet is not None or self._whisper is not None
 
     def load(self) -> None:
-        # Lazy per-language initialization happens on transcribe_wav.
-        return
+        """Pre-warm the default Parakeet recognizer (or Whisper if Parakeet isn't present)."""
+        with self._lock:
+            if self.has_parakeet():
+                self._load_parakeet()
+            elif self.supports_forced_language:
+                self._load_whisper("ru")
 
     def _import_sherpa(self):
         try:

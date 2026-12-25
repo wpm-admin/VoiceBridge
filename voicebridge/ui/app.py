@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 
 import pyperclip
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
@@ -130,6 +130,11 @@ class VoiceBridgeController:
 
         self.hotkey = GlobalHotkeyManager(on_trigger=self.bridge.hotkey_fired.emit)
 
+        # Debounced pre-warm timer for CPU <-> GPU switches (cancels if user flips back within 2.5s)
+        self._gpu_prewarm_timer = QTimer(self.app)
+        self._gpu_prewarm_timer.setSingleShot(True)
+        self._gpu_prewarm_timer.timeout.connect(self._on_gpu_prewarm_timeout)
+
         self._connect_signals()
         self.window.sync_history(self.history.list_entries())
 
@@ -140,6 +145,8 @@ class VoiceBridgeController:
 
         self._apply_hotkey()
         self._startup_check_server()
+        # Pre-warm fast ASR model quietly in background ~1s after launch so the 1st phrase is instant
+        QTimer.singleShot(1000, self._warmup_asr_async)
 
     def _build_tray_menu(self) -> None:
         menu = QMenu()
@@ -206,6 +213,29 @@ class VoiceBridgeController:
             self.start_server_async()
         else:
             self.check_server_async()
+
+    def _warmup_asr_async(self) -> None:
+        def job() -> None:
+            try:
+                self.asr.warmup(language=self.settings.source_lang)
+            except Exception:
+                pass
+
+        threading.Thread(target=job, daemon=True).start()
+
+    def _on_gpu_prewarm_timeout(self) -> None:
+        """Start/restart translator on Vulkan GPU only if user kept GPU + Translate selected."""
+        if self.settings.llm_backend != "vulkan" or not self.settings.translate_enabled:
+            return
+        if self.llm.we_started:
+            def restart() -> None:
+                self.llm.shutdown_if_owned()
+                st = self.llm.ensure_started(on_status=self.bridge.server_status.emit)
+                self.bridge.server_status.emit(st)
+
+            threading.Thread(target=restart, daemon=True).start()
+        elif self.settings.llm_auto_start:
+            self.start_server_async()
 
     def check_server_async(self) -> None:
         def job() -> None:
@@ -384,8 +414,10 @@ class VoiceBridgeController:
         self.window.sync_mode(mode)
         # Keep translator lifecycle in sync with the Translate checkbox
         if was_translating and not mode.translate_enabled:
+            self._gpu_prewarm_timer.stop()
             self.stop_server_async()
         elif (not was_translating) and mode.translate_enabled and self.settings.llm_auto_start:
+            self._gpu_prewarm_timer.stop()
             self.start_server_async()
 
     def set_theme(self, theme: str) -> None:
@@ -397,8 +429,9 @@ class VoiceBridgeController:
         self.overlay.apply_theme(normalized)
 
     def set_compute_mode(self, backend: str) -> None:
-        """Toggle CPU (0 VRAM) <-> GPU (Vulkan) from the top bar; restarts only owned llama-server."""
+        """Toggle CPU (0 VRAM) <-> GPU (Vulkan) with a 2.5s cancellable debounce before GPU load."""
         mode = "vulkan" if (backend or "").strip().lower() == "vulkan" else "cpu"
+        self._gpu_prewarm_timer.stop()
         self.settings.llm_backend = mode
         self.settings.asr_device = mode
         save_settings(self.settings)
@@ -408,15 +441,30 @@ class VoiceBridgeController:
         self.window.sync_compute_button(mode)
         self.window.sync_settings(self.settings)
 
-        def restart_if_owned() -> None:
+        if mode == "vulkan" and self.settings.translate_enabled and self.settings.llm_auto_start:
+            # Wait 2.5s before loading weights into VRAM; cancelled if user switches back to CPU
+            self.window.update_server_status(
+                ServerStatus(
+                    state="starting",
+                    base_url=self.settings.llm_base_url,
+                    active_model=self.llm.get_status().active_model,
+                    we_started=self.llm.we_started,
+                    message="Загружу переводчик на GPU через 2.5 с (переключение на CPU отменит)…",
+                )
+            )
+            self._gpu_prewarm_timer.start(2500)
+            return
+
+        def sync_cpu() -> None:
             if self.llm.we_started:
                 self.llm.shutdown_if_owned()
-                st = self.llm.ensure_started(on_status=self.bridge.server_status.emit)
-                self.bridge.server_status.emit(st)
-            else:
-                self.bridge.server_status.emit(self.llm.refresh_status())
+                if self.settings.translate_enabled and self.settings.llm_auto_start:
+                    st = self.llm.ensure_started(on_status=self.bridge.server_status.emit)
+                    self.bridge.server_status.emit(st)
+                    return
+            self.bridge.server_status.emit(self.llm.refresh_status())
 
-        threading.Thread(target=restart_if_owned, daemon=True).start()
+        threading.Thread(target=sync_cpu, daemon=True).start()
 
     def _on_settings_saved(self, s: AppSettings) -> None:
         self.settings = s
@@ -547,6 +595,7 @@ class VoiceBridgeController:
             self.show_main()
 
     def quit_app(self) -> None:
+        self._gpu_prewarm_timer.stop()
         self.hotkey.stop()
         if self.mic_tester.is_running:
             self.mic_tester.stop()

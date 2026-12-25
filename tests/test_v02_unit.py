@@ -447,5 +447,16 @@ class TestSingleInstanceGuard(unittest.TestCase):
             primary.close()
 
 
+class TestASRManagerWarmup(unittest.TestCase):
+    def test_warmup_calls_provider_load(self) -> None:
+        from voicebridge.asr.manager import ASRManager
+
+        mgr = ASRManager(AppSettings())
+        fake_prov = MagicMock()
+        with patch.object(mgr, "get_provider", return_value=fake_prov):
+            mgr.warmup(language="auto")
+            fake_prov.load.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
