@@ -113,6 +113,21 @@ class TestVadChunker(unittest.TestCase):
         self.assertTrue(tail.is_final)
         self.assertEqual(tail.seq, len(chunks))
 
+    def test_quiet_speech_fallback_for_first_chunk_and_pure_silence_ignored(self) -> None:
+        chunker_sil = VadChunker(sample_rate=16000)
+        self.assertEqual(chunker_sil.feed(_silence(1.0)), [])
+        self.assertIsNone(chunker_sil.flush())
+
+        chunker_quiet = VadChunker(sample_rate=16000, rms_threshold=0.005)
+        # amp=100 -> RMS ~0.0022 (< 0.005 threshold, but real quiet speech above 0.0005)
+        self.assertEqual(chunker_quiet.feed(_tone(1.2, amp=100)), [])
+        fb = chunker_quiet.flush()
+        self.assertIsNotNone(fb)
+        assert fb is not None
+        self.assertEqual(fb.seq, 0)
+        self.assertTrue(fb.is_final)
+        self.assertGreater(fb.duration_sec, 1.0)
+
     def test_join_chunk_texts(self) -> None:
         self.assertEqual(
             join_chunk_texts(["  Привет мир. ", "", "   Как   дела?  "]),

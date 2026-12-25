@@ -31,6 +31,7 @@ from ..config import (
 from ..hotkey import GlobalHotkeyManager
 from ..live_preview import LivePreviewWorker, is_preview_fresh_enough
 from ..llm_server import LLMServerManager, ServerStatus
+from ..logging_utils import append_log_line
 from ..pipeline import DictationPipeline
 from ..sound_fx import play_start_sound, play_stop_sound
 from ..storage import HistoryEntry, HistoryStore
@@ -393,6 +394,7 @@ class VoiceBridgeController:
                     total_sec = (res.asr_ms + res.mt_ms) / 1000.0
                     self.bridge.dictation_done.emit(res.entry, pasted, total_sec)
                 except Exception as exc:
+                    append_log_line(f"dictation_error | stream | {type(exc).__name__}: {str(exc)[:180]}")
                     self.bridge.dictation_state.emit("error", f"Ошибка: {exc}")
                 finally:
                     session.cleanup()
@@ -440,6 +442,7 @@ class VoiceBridgeController:
                 total_sec = (res.asr_ms + res.mt_ms) / 1000.0
                 self.bridge.dictation_done.emit(res.entry, pasted, total_sec)
             except Exception as exc:
+                append_log_line(f"dictation_error | wav | {type(exc).__name__}: {str(exc)[:180]}")
                 self.bridge.dictation_state.emit("error", f"Ошибка: {exc}")
             finally:
                 self._busy_dictation = False

@@ -39,7 +39,7 @@ class VadChunker:
         *,
         sample_rate: int = 16000,
         frame_ms: int = 32,
-        rms_threshold: float = 0.012,
+        rms_threshold: float = 0.005,
         min_speech_sec: float = 1.2,
         silence_sec: float = 0.65,
         pre_roll_sec: float = 0.16,
@@ -66,6 +66,7 @@ class VadChunker:
         self._preroll: deque[tuple[Any, float]] = deque(maxlen=max(1, self.pre_roll_frames))
         self._frames: list[Any] = []
         self._frame_rms: list[float] = []
+        self._quiet_fallback: list[tuple[Any, float]] = []
         self._in_speech = False
         self._speech_frames = 0
         self._silence_frames = 0
@@ -128,6 +129,7 @@ class VadChunker:
                 self._in_speech = True
                 self._speech_frames = 1
                 self._silence_frames = 0
+                self._quiet_fallback.clear()
                 if self.pre_roll_frames > 0 and self._preroll:
                     for pre_f, pre_r in self._preroll:
                         self._frames.append(pre_f)
@@ -138,6 +140,8 @@ class VadChunker:
             else:
                 if self.pre_roll_frames > 0:
                     self._preroll.append((frame, rms))
+                if self._next_seq == 0 and len(self._quiet_fallback) < self.max_chunk_frames:
+                    self._quiet_fallback.append((frame, rms))
             return None
 
         self._frames.append(frame)
@@ -236,7 +240,17 @@ class VadChunker:
                 self._frame_rms.append(self._frame_energy(rem))
 
         if not self._in_speech or not self._frames:
+            fallback_frames = [
+                f for f, _ in self._quiet_fallback
+            ] if (self._next_seq == 0 and self._quiet_fallback) else []
+            max_fallback_rms = (
+                max((r for _, r in self._quiet_fallback), default=0.0)
+                if fallback_frames
+                else 0.0
+            )
             self.clear()
+            if fallback_frames and max_fallback_rms >= 0.0005:
+                return self._emit_frames(fallback_frames, is_final=True)
             return None
 
         frames = list(self._frames)
@@ -250,6 +264,7 @@ class VadChunker:
         self._preroll.clear()
         self._frames = []
         self._frame_rms = []
+        self._quiet_fallback = []
         self._in_speech = False
         self._speech_frames = 0
         self._silence_frames = 0

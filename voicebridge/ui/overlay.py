@@ -111,6 +111,7 @@ class FloatingOverlay(QWidget):
 
         self._drag_offset: QPoint | None = None
         self._state = "idle"
+        self._error_text = ""
         self._mode = ModeConfig()
         self._palette = get_palette("dark")
 
@@ -247,13 +248,18 @@ class FloatingOverlay(QWidget):
         elif self._state == "done":
             self.mode_btn.setText("Готово ✓")
         elif self._state == "error":
-            self.mode_btn.setText("Ошибка")
+            low = self._error_text.lower()
+            if "пустая запись" in low or "не распознана" in low:
+                self.mode_btn.setText("Пусто")
+            else:
+                self.mode_btn.setText("Ошибка")
         else:
             self.mode_btn.setText(f"{self._mode.hud_label()} ⌄")
         self.adjustSize()
 
     def set_state(self, state: str, tooltip: str = "") -> None:
         self._state = state
+        self._error_text = tooltip if state == "error" else ""
         self._style_mic(state)
         self.dots.set_state(state)
         if tooltip:
