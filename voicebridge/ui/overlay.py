@@ -6,8 +6,10 @@ from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QHBoxLayout,
+    QLabel,
     QMenu,
     QPushButton,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -25,6 +27,7 @@ class _DotsMeter(QWidget):
         self._level = 0.0
         self._phase = 0.0
         self._palette = get_palette("dark")
+        self._preview_banner = _LivePreviewBanner()
         self._timer = QTimer(self)
         self._timer.setInterval(50)
         self._timer.timeout.connect(self._tick)
@@ -89,6 +92,55 @@ class _DotsMeter(QWidget):
                 p.drawEllipse(x - 1.9, cy - 1.9, 3.8, 3.8)
 
 
+class _LivePreviewBanner(QWidget):
+    """Click-through 1-2 line floating banner anchored above FloatingOverlay during recording."""
+
+    def __init__(self) -> None:
+        super().__init__(None)
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowTransparentForInput
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self._palette = get_palette("dark")
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 7, 12, 7)
+        self.label = QLabel("")
+        self.label.setWordWrap(True)
+        self.label.setMaximumWidth(440)
+        layout.addWidget(self.label)
+        self.apply_theme("dark")
+
+    def apply_theme(self, theme: str = "dark") -> None:
+        self._palette = get_palette(theme)
+        self.label.setStyleSheet(
+            f"color: {self._palette.pill_fg}; font-size: 12px; font-weight: 500; background: transparent;"
+        )
+        self.update()
+
+    def set_preview(self, text: str) -> None:
+        clean = " ".join((text or "").split())
+        if len(clean) > 140:
+            clean = f"… {clean[-137:]}"
+        self.label.setText(f"{clean} …" if clean else "")
+        self.adjustSize()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = self.rect().adjusted(1, 1, -1, -1)
+        path = QPainterPath()
+        path.addRoundedRect(rect, 12, 12)
+        r, g, b, a = self._palette.pill_bg
+        p.fillPath(path, QColor(r, g, b, min(255, a + 12)))
+        p.setPen(QPen(QColor(self._palette.pill_border), 1.0))
+        p.drawPath(path)
+
+
 class FloatingOverlay(QWidget):
     """Minimal dark floating pill overlay (draggable, always on top)."""
 
@@ -114,6 +166,7 @@ class FloatingOverlay(QWidget):
         self._error_text = ""
         self._mode = ModeConfig()
         self._palette = get_palette("dark")
+        self._preview_banner = _LivePreviewBanner()
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 8, 12, 8)
@@ -162,6 +215,7 @@ class FloatingOverlay(QWidget):
     def apply_theme(self, theme: str = "dark") -> None:
         pal = get_palette(theme)
         self._palette = pal
+        self._preview_banner.apply_theme(theme)
         self.dots.set_palette(pal)
         self.mode_btn.setStyleSheet(
             f"""
@@ -265,10 +319,50 @@ class FloatingOverlay(QWidget):
         if tooltip:
             self.setToolTip(tooltip)
         self._refresh_mode_label()
+        if state in ("idle", "done", "error"):
+            self._preview_banner.hide()
+            self._preview_banner.set_preview("")
         if state in ("done", "error"):
             self._reset_timer.start(2200)
         else:
             self._reset_timer.stop()
+
+    def set_live_preview_text(self, raw_text: str, final_text: str = "") -> None:
+        """Show live transcribed/translated snippet directly above the floating pill."""
+        shown = (final_text or raw_text).strip()
+        if not shown or self._state not in ("recording", "transcribing", "translating"):
+            self._preview_banner.hide()
+            return
+        self._preview_banner.set_preview(shown)
+        self._reposition_preview_banner()
+        if self.isVisible():
+            self._preview_banner.show()
+
+    def _reposition_preview_banner(self) -> None:
+        pill = self.geometry()
+        bw = self._preview_banner.width()
+        bh = self._preview_banner.height()
+        x = pill.x() + (pill.width() - bw) // 2
+        y = pill.y() - bh - 8
+        screen = QGuiApplication.screenAt(pill.center()) or QGuiApplication.primaryScreen()
+        if screen is not None:
+            geo = screen.availableGeometry()
+            x = max(geo.x() + 8, min(x, geo.right() - bw - 8))
+            y = max(geo.y() + 8, y)
+        self._preview_banner.move(x, y)
+
+    def moveEvent(self, event) -> None:  # noqa: N802
+        super().moveEvent(event)
+        if self._preview_banner.isVisible():
+            self._reposition_preview_banner()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._preview_banner.hide()
+        super().hideEvent(event)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._preview_banner.close()
+        super().closeEvent(event)
 
     def set_level(self, level: float) -> None:
         self.dots.set_level(level)

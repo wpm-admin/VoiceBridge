@@ -50,16 +50,16 @@ _STOP_CHIME: bytes | None = None
 def _get_start_chime() -> bytes:
     global _START_CHIME
     if _START_CHIME is None:
-        # Soft gentle upward ping (660 Hz -> 920 Hz, 85 ms)
-        _START_CHIME = build_chime_wav(660.0, 920.0, duration_ms=85, volume=0.14)
+        # Clear upward ping audible in headphones (660 Hz -> 960 Hz, 110 ms)
+        _START_CHIME = build_chime_wav(660.0, 960.0, duration_ms=110, volume=0.38)
     return _START_CHIME
 
 
 def _get_stop_chime() -> bytes:
     global _STOP_CHIME
     if _STOP_CHIME is None:
-        # Subtle downward confirmation ping (740 Hz -> 520 Hz, 70 ms)
-        _STOP_CHIME = build_chime_wav(740.0, 520.0, duration_ms=70, volume=0.11)
+        # Clear downward confirmation ping (780 Hz -> 480 Hz, 95 ms)
+        _STOP_CHIME = build_chime_wav(780.0, 480.0, duration_ms=95, volume=0.32)
     return _STOP_CHIME
 
 

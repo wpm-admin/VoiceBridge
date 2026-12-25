@@ -39,7 +39,7 @@ class VadChunker:
         *,
         sample_rate: int = 16000,
         frame_ms: int = 32,
-        rms_threshold: float = 0.005,
+        rms_threshold: float = 0.004,
         min_speech_sec: float = 1.2,
         silence_sec: float = 0.65,
         pre_roll_sec: float = 0.16,
@@ -49,7 +49,8 @@ class VadChunker:
         self.sample_rate = max(8000, int(sample_rate))
         self.frame_samples = max(160, int(round(self.sample_rate * (frame_ms / 1000.0))))
         self.rms_threshold = float(rms_threshold)
-        self.exit_threshold = float(rms_threshold) * 0.7
+        self.min_rms_threshold = min(self.rms_threshold, 0.0022)
+        self._noise_rms = 0.0012
 
         self.min_speech_frames = max(1, int(round(min_speech_sec * self.sample_rate / self.frame_samples)))
         self.silence_frames_limit = max(1, int(round(silence_sec * self.sample_rate / self.frame_samples)))
@@ -121,11 +122,18 @@ class VadChunker:
         self._speech_frames = 0
         self._silence_frames = 0
 
+    def _entry_threshold(self) -> float:
+        return max(self.min_rms_threshold, min(self.rms_threshold, self._noise_rms * 2.5))
+
     def _process_frame(self, frame) -> AudioChunk | None:
         rms = self._frame_energy(frame)
+        entry_thresh = self._entry_threshold()
+        exit_thresh = entry_thresh * 0.7
 
         if not self._in_speech:
-            if rms >= self.rms_threshold:
+            if rms < 0.008:
+                self._noise_rms = max(0.0004, min(0.005, 0.92 * self._noise_rms + 0.08 * rms))
+            if rms >= entry_thresh:
                 self._in_speech = True
                 self._speech_frames = 1
                 self._silence_frames = 0
@@ -140,13 +148,19 @@ class VadChunker:
             else:
                 if self.pre_roll_frames > 0:
                     self._preroll.append((frame, rms))
-                if self._next_seq == 0 and len(self._quiet_fallback) < self.max_chunk_frames:
-                    self._quiet_fallback.append((frame, rms))
+                self._quiet_fallback.append((frame, rms))
+                if len(self._quiet_fallback) >= self.max_chunk_frames:
+                    max_q = max((r for _, r in self._quiet_fallback), default=0.0)
+                    if max_q >= 0.0012:
+                        q_frames = [f for f, _ in self._quiet_fallback]
+                        self._quiet_fallback.clear()
+                        return self._emit_frames(q_frames, is_final=False)
+                    self._quiet_fallback.clear()
             return None
 
         self._frames.append(frame)
         self._frame_rms.append(rms)
-        if rms >= self.exit_threshold:
+        if rms >= exit_thresh:
             self._speech_frames += 1
             self._silence_frames = 0
         else:
@@ -187,10 +201,10 @@ class VadChunker:
             self._frames = carry_frames
             self._frame_rms = carry_rms
             self._in_speech = True
-            self._speech_frames = sum(1 for r in carry_rms if r >= self.exit_threshold)
+            self._speech_frames = sum(1 for r in carry_rms if r >= exit_thresh)
             sil = 0
             for r in reversed(carry_rms):
-                if r < self.exit_threshold:
+                if r < exit_thresh:
                     sil += 1
                 else:
                     break
@@ -230,8 +244,9 @@ class VadChunker:
             if self._in_speech:
                 self._frames.append(rem)
                 self._frame_rms.append(self._frame_energy(rem))
-            elif self._frame_energy(rem) >= self.rms_threshold:
+            elif self._frame_energy(rem) >= self._entry_threshold():
                 self._in_speech = True
+                self._quiet_fallback.clear()
                 if self.pre_roll_frames > 0 and self._preroll:
                     for pre_f, pre_r in self._preroll:
                         self._frames.append(pre_f)
@@ -240,16 +255,14 @@ class VadChunker:
                 self._frame_rms.append(self._frame_energy(rem))
 
         if not self._in_speech or not self._frames:
-            fallback_frames = [
-                f for f, _ in self._quiet_fallback
-            ] if (self._next_seq == 0 and self._quiet_fallback) else []
+            fallback_frames = [f for f, _ in self._quiet_fallback] if self._quiet_fallback else []
             max_fallback_rms = (
                 max((r for _, r in self._quiet_fallback), default=0.0)
                 if fallback_frames
                 else 0.0
             )
             self.clear()
-            if fallback_frames and max_fallback_rms >= 0.0005:
+            if fallback_frames and max_fallback_rms >= 0.0012:
                 return self._emit_frames(fallback_frames, is_final=True)
             return None
 

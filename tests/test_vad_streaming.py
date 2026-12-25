@@ -128,6 +128,22 @@ class TestVadChunker(unittest.TestCase):
         self.assertTrue(fb.is_final)
         self.assertGreater(fb.duration_sec, 1.0)
 
+    def test_quiet_speech_fallback_after_first_chunk(self) -> None:
+        chunker = VadChunker(sample_rate=16000, min_speech_sec=0.8, silence_sec=0.5)
+        c0 = chunker.feed(np.concatenate([_tone(1.1, amp=4000), _silence(0.7)]))
+        self.assertEqual(len(c0), 1)
+        self.assertEqual(c0[0].seq, 0)
+
+        # Quiet speech (amp=75 -> RMS ~0.0016) after seq=0 must NOT be discarded on Stop
+        c1_mid = chunker.feed(_tone(1.2, amp=75))
+        self.assertEqual(c1_mid, [])
+        c1_tail = chunker.flush()
+        self.assertIsNotNone(c1_tail)
+        assert c1_tail is not None
+        self.assertEqual(c1_tail.seq, 1)
+        self.assertTrue(c1_tail.is_final)
+        self.assertGreater(c1_tail.duration_sec, 1.0)
+
     def test_join_chunk_texts(self) -> None:
         self.assertEqual(
             join_chunk_texts(["  Привет мир. ", "", "   Как   дела?  "]),
@@ -347,6 +363,55 @@ class TestErrorTraceLogging(unittest.TestCase):
             self.assertIn("ValueError: тестовый сбой потока", summary)
             self.assertIn("Traceback (most recent call last):", trace)
             self.assertIn("raise ValueError", trace)
+
+
+class TestOverlayPreviewBanner(unittest.TestCase):
+    def test_overlay_banner_shows_during_recording_and_hides_on_idle(self) -> None:
+        import os
+        import subprocess
+        import sys
+
+        from PySide6.QtCore import QCoreApplication
+        from PySide6.QtWidgets import QApplication
+
+        if QCoreApplication.instance() is not None and not isinstance(
+            QCoreApplication.instance(), QApplication
+        ):
+            env = os.environ.copy()
+            env["QT_QPA_PLATFORM"] = "offscreen"
+            code = (
+                "from PySide6.QtWidgets import QApplication; "
+                "from voicebridge.ui.overlay import FloatingOverlay; "
+                "app = QApplication([]); ov = FloatingOverlay(); ov.show(); "
+                "ov.set_state('recording'); "
+                "ov.set_live_preview_text('Первая фраза для проверки полоски над пилюлей'); "
+                "assert ov._preview_banner.isVisible(); "
+                "assert 'Первая фраза' in ov._preview_banner.label.text(); "
+                "ov.set_state('idle'); "
+                "assert not ov._preview_banner.isVisible(); "
+                "assert ov._preview_banner.label.text() == ''; "
+                "ov.close()"
+            )
+            res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            return
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from voicebridge.ui.overlay import FloatingOverlay
+
+        app = QApplication.instance() or QApplication([])
+        _ = app
+        ov = FloatingOverlay()
+        ov.show()
+        ov.set_state("recording")
+        ov.set_live_preview_text("Первая фраза для проверки полоски над пилюлей")
+        self.assertTrue(ov._preview_banner.isVisible())
+        self.assertIn("Первая фраза", ov._preview_banner.label.text())
+
+        ov.set_state("idle")
+        self.assertFalse(ov._preview_banner.isVisible())
+        self.assertEqual(ov._preview_banner.label.text(), "")
+        ov.close()
 
 
 if __name__ == "__main__":

@@ -466,6 +466,7 @@ class VoiceBridgeController:
         if not raw_text and not final_text:
             return
         self.window.set_live_preview_text(raw_text, final_text)
+        self.overlay.set_live_preview_text(raw_text, final_text)
         shown = final_text or raw_text
         snippet = shown[-80:] if len(shown) > 80 else shown
         self.overlay.setToolTip(f"… {snippet}")
