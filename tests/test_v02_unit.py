@@ -496,6 +496,49 @@ class TestLivePreview(unittest.TestCase):
         self.assertTrue(is_preview_fresh_enough(5.2, 5.0, "Привет мир"))
         self.assertFalse(is_preview_fresh_enough(6.0, 5.0, "Привет мир"))
         self.assertFalse(is_preview_fresh_enough(5.2, 5.0, ""))
+        # Stops full-buffer re-decode past max_total_sec (regression for 154s -> 22s stall)
+        self.assertFalse(should_refresh_preview(16000 * 15, 0, 16000, max_total_sec=12.0))
+
+    def test_worker_keeps_completed_result_when_stop_fires_mid_decode(self) -> None:
+        import time as _time
+        from voicebridge.live_preview import LivePreviewWorker
+
+        class _StubRec:
+            sample_rate = 16000
+            is_recording = True
+
+            def buffered_samples(self) -> int:
+                return 32000  # 2.0 s
+
+            def snapshot_to_wav(self, p: Path) -> tuple[float, int]:
+                p.write_bytes(b"wav")
+                return 2.0, 32000
+
+        class _SlowASR:
+            def __init__(self) -> None:
+                self.started = False
+
+            def transcribe_wav(self, _wav: Path, language: str = "auto") -> ASRResult:
+                self.started = True
+                _time.sleep(0.15)
+                return ASRResult(text="Готовый результат", language=language, duration_sec=2.0)
+
+        with tempfile.TemporaryDirectory() as td:
+            asr = _SlowASR()
+            worker = LivePreviewWorker(
+                recorder=_StubRec(),
+                asr=asr,
+                wav_path=Path(td) / "prev.wav",
+                interval_sec=0.5,
+            )
+            worker.start()
+            deadline = _time.time() + 2.0
+            while not asr.started and _time.time() < deadline:
+                _time.sleep(0.02)
+            self.assertTrue(asr.started)
+            text, dur = worker.stop(timeout_sec=1.0)
+            self.assertEqual(text, "Готовый результат")
+            self.assertAlmostEqual(dur, 2.0, places=2)
 
 
 if __name__ == "__main__":

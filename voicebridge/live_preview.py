@@ -12,11 +12,17 @@ def should_refresh_preview(
     *,
     min_total_sec: float = 1.0,
     min_delta_sec: float = 0.8,
+    max_total_sec: float = 12.0,
 ) -> bool:
-    """Return True when enough new audio arrived to justify a live ASR preview pass."""
+    """Return True when enough new audio arrived to justify a live ASR preview pass.
+
+    Stops refreshing full-buffer preview after `max_total_sec` so a multi-minute
+    monologue can never lock ONNX Runtime or cause a 2x decode stall on Stop.
+    """
     if sample_rate <= 0:
         return False
-    if (current_samples / float(sample_rate)) < min_total_sec:
+    total_sec = current_samples / float(sample_rate)
+    if total_sec < min_total_sec or total_sec > max_total_sec:
         return False
     return ((current_samples - last_samples) / float(sample_rate)) >= min_delta_sec
 
@@ -77,7 +83,7 @@ class LivePreviewWorker:
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
-    def stop(self, timeout_sec: float = 0.4) -> tuple[str, float]:
+    def stop(self, timeout_sec: float = 1.5) -> tuple[str, float]:
         self._stop_event.set()
         t = self._thread
         if t is not None and t.is_alive():
@@ -107,11 +113,14 @@ class LivePreviewWorker:
                 text = res.text.strip()
             except Exception:
                 continue
-            if self._stop_event.is_set():
-                break
+            # Keep completed preview even if Stop fired mid-pass so Stop can reuse it
+            # instead of decoding the same audio a second time.
             last_samples = n_samples
             with self._lock:
-                self._last_text = text
-                self._last_duration_sec = dur
+                if text:
+                    self._last_text = text
+                    self._last_duration_sec = dur
+            if self._stop_event.is_set():
+                break
             if text and self._on_preview is not None:
                 self._on_preview(text)
