@@ -46,6 +46,16 @@ powershell -ExecutionPolicy Bypass -File .\scripts\download_model.ps1
 
 Для разработчиков доступен [mise.toml](mise.toml) (`mise run setup`, `mise run test`, `mise run run`, `mise run check`). Обычным пользователям `mise` не требуется.
 
+## Размер на диске
+
+| Набор | Что входит | Примерный размер |
+|---|---|---|
+| **Минимум** *(только диктовка)* | Приложение (`~150 МБ` в сборке) + `Parakeet TDT v3 ONNX` (`641 МБ`) | **`~0.8 ГБ`** |
+| **Рекомендуемый** *(диктовка + перевод)* | Приложение + `llama.cpp` (`43 МБ`) + `Parakeet` (`641 МБ`) + `HY-MT1.5-1.8B-Q8_0` (`1.78 ГБ`) | **`~2.6 ГБ`** |
+| **Расширенный** *(все языки + умная LLM)* | + `Whisper Turbo ONNX` (`989 МБ`) + `Qwen3-4B-Instruct-2507-Q4_K_M` (`2.33 ГБ`) | **`~4.2–6.0 ГБ`** |
+
+*Примечание:* текущий `.venv` разработчика занимает `~779 МБ` (включая лишние `PySide6-WebEngine`/`Pdf`); для релизной сборки планируется `PySide6-Essentials` (`~100–160 МБ`). `llama.cpp` Vulkan-сборка (`~40–60 МБ`) работает на видеокартах NVIDIA, AMD и Intel без привязки к производителю.
+
 ## Тесты
 
 ```powershell
@@ -58,3 +68,11 @@ powershell -ExecutionPolicy Bypass -File .\scripts\download_model.ps1
 - [docs/ARCHITECTURE_TZ.md](docs/ARCHITECTURE_TZ.md) — архитектурное ТЗ.
 - [docs/ideas/BACKLOG.md](docs/ideas/BACKLOG.md) — бэклог идей и приоритетов.
 - [docs/reports/](docs/reports/) — отчёты о релизах.
+
+## Авторы и благодарности
+
+- **Владелец и автор идеи:** [@wpm-admin](https://github.com/wpm-admin)
+- **Соавтор по архитектуре и разработке:** Antigravity (AI-ассистент Google DeepMind)
+- **Используемые открытые движки и модели:**
+  - [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0) — распознавание речи (`Parakeet TDT v3`, `Whisper Turbo`);
+  - [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT) — локальный запуск моделей перевода (`HY-MT1.5-1.8B`, `Qwen3-4B-Instruct-2507`).
