@@ -200,14 +200,6 @@ class VoiceBridgeController:
         self.window.files_start_requested.connect(self._process_files_async)
         self.window.copy_text_requested.connect(self._copy_text)
         self.window.mic_test_toggled.connect(self.toggle_mic_test)
-        self.window.minimized_to_tray.connect(
-            lambda: self.tray.showMessage(
-                APP_NAME,
-                "Свёрнуто в трей. Хоткей и сервер продолжают работать.",
-                QSystemTrayIcon.MessageIcon.Information,
-                2500,
-            )
-        )
 
     def _find_preset(self, pid: str) -> Preset:
         for p in self.presets:
