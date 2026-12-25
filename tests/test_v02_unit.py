@@ -458,5 +458,29 @@ class TestASRManagerWarmup(unittest.TestCase):
             fake_prov.load.assert_called_once()
 
 
+class TestSecurityAndLogging(unittest.TestCase):
+    def test_local_only_blocks_binding_llama_server_to_all_interfaces(self) -> None:
+        from voicebridge.llm_server import LLMServerManager
+
+        mgr = LLMServerManager(AppSettings(llm_host="0.0.0.0", local_only=True))
+        with self.assertRaises(ValueError):
+            mgr.build_launch_spec(Path("llama-server.exe"), Path("model.gguf"))
+
+        mgr_ok = LLMServerManager(AppSettings(llm_host="127.0.0.1", local_only=True))
+        cmd, _ = mgr_ok.build_launch_spec(Path("llama-server.exe"), Path("model.gguf"))
+        self.assertEqual(cmd[cmd.index("--host") + 1], "127.0.0.1")
+
+    def test_log_rotation_creates_backup_file(self) -> None:
+        from voicebridge.logging_utils import append_log_line
+
+        with tempfile.TemporaryDirectory() as td:
+            log_p = Path(td) / "vb.log"
+            append_log_line("first line " + ("x" * 120), log_path=log_p, max_bytes=100)
+            append_log_line("second line", log_path=log_p, max_bytes=100)
+            self.assertTrue(log_p.exists())
+            self.assertTrue((Path(td) / "vb.log.1").exists())
+            self.assertIn("second line", log_p.read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()

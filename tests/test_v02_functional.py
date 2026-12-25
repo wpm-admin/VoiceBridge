@@ -103,7 +103,7 @@ class TestPipelineFunctional(unittest.TestCase):
                 store = HistoryStore(Path(td) / "history.db")
                 llm = LLMServerManager(AppSettings(llm_port=port, llm_model_path="HY-MT1.5-1.8B-Q8_0.gguf"))
                 asr = _FakeASR("Ээ, обнови пожалуйста эмм контекст в чикауке.")
-                pipe = DictationPipeline(asr, llm, store, processor=LocalLlamaProcessor(llm))
+                pipe = DictationPipeline(asr, llm, store, processor=LocalLlamaProcessor(llm), timing_log=False)
                 mode = ModeConfig(source_lang="ru", translate_enabled=False, target_lang="en", cleanup_enabled=True)
                 rules = [DictionaryRule(heard=["чикауке"], replace_with="checkout")]
 
@@ -126,7 +126,7 @@ class TestPipelineFunctional(unittest.TestCase):
                 store = HistoryStore(Path(td) / "history.db")
                 llm = LLMServerManager(AppSettings(llm_port=port, llm_model_path="HY-MT1.5-1.8B-Q8_0.gguf"))
                 asr = _FakeASR("Ээ, проверь фетка в чикауке хм.")
-                pipe = DictationPipeline(asr, llm, store, processor=LocalLlamaProcessor(llm))
+                pipe = DictationPipeline(asr, llm, store, processor=LocalLlamaProcessor(llm), timing_log=False)
                 mode = ModeConfig(source_lang="ru", translate_enabled=True, target_lang="it", cleanup_enabled=True)
                 rules = [
                     DictionaryRule(heard=["фетка"], replace_with="ветка"),
@@ -157,7 +157,7 @@ class TestPipelineFunctional(unittest.TestCase):
                 store = HistoryStore(Path(td) / "history.db")
                 llm = LLMServerManager(AppSettings(llm_port=port, llm_model_path="HY-MT1.5-1.8B-Q8_0.gguf"))
                 asr = _FakeASR("Um, let's uh erm ship this patch.")
-                pipe = DictationPipeline(asr, llm, store, processor=LocalLlamaProcessor(llm))
+                pipe = DictationPipeline(asr, llm, store, processor=LocalLlamaProcessor(llm), timing_log=False)
                 mode = ModeConfig(source_lang="en", translate_enabled=True, target_lang="ru", cleanup_enabled=True)
 
                 res = pipe.process_mode_wav(Path(td) / "fake.wav", mode, [])
@@ -179,7 +179,7 @@ class TestPipelineFunctional(unittest.TestCase):
                 store = HistoryStore(Path(td) / "history.db")
                 llm = LLMServerManager(AppSettings(llm_port=port, llm_model_path="HY-MT1.5-1.8B-Q8_0.gguf"))
                 asr = _FakeASR("Ehm, buongiorno a tutti!")
-                pipe = DictationPipeline(asr, llm, store, processor=LocalLlamaProcessor(llm))
+                pipe = DictationPipeline(asr, llm, store, processor=LocalLlamaProcessor(llm), timing_log=False)
                 mode = ModeConfig(source_lang="it", translate_enabled=False, target_lang="ru", cleanup_enabled=True)
 
                 res = pipe.process_mode_wav(Path(td) / "fake.wav", mode, [])

@@ -5,9 +5,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .config import DATA_DIR, DictionaryRule, ModeConfig, Preset
+from .config import DictionaryRule, ModeConfig, Preset
 from .dictionary import apply_dictionary
 from .llm_server import LLMServerManager
+from .logging_utils import append_log_line
 from .storage import HistoryEntry, HistoryStore
 from .text_processor import LocalLlamaProcessor, TextProcessor
 
@@ -20,19 +21,11 @@ def _append_timing_log(
     asr_model: str,
     llm_model: str,
 ) -> None:
-    """Append metadata-only latency timings (no dictation text) to data/voicebridge.log."""
-    try:
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        log_path = DATA_DIR / "voicebridge.log"
-        ts = time.strftime("%Y-%m-%d %H:%M:%S")
-        line = (
-            f"{ts} | audio={audio_sec:.2f}s | asr={asr_ms}ms ({asr_model}) | "
-            f"mt={mt_ms}ms ({llm_model or 'none'})\n"
-        )
-        with log_path.open("a", encoding="utf-8") as fh:
-            fh.write(line)
-    except OSError:
-        pass
+    """Append metadata-only latency timings (no dictation text) with 2 MB rotation."""
+    append_log_line(
+        f"audio={audio_sec:.2f}s | asr={asr_ms}ms ({asr_model}) | "
+        f"mt={mt_ms}ms ({llm_model or 'none'})"
+    )
 
 
 @dataclass
@@ -53,11 +46,13 @@ class DictationPipeline:
         history: HistoryStore,
         *,
         processor: TextProcessor | None = None,
+        timing_log: bool = True,
     ) -> None:
         self.asr = asr
         self.llm = llm
         self.history = history
         self.processor: TextProcessor = processor or LocalLlamaProcessor(llm)
+        self.timing_log = timing_log
 
     def process_mode_wav(
         self,
@@ -88,13 +83,14 @@ class DictationPipeline:
         mt_ms = int(round((time.perf_counter() - t_mt) * 1000))
         final_text = final_text.strip() or dict_text
 
-        _append_timing_log(
-            asr_ms=asr_ms,
-            mt_ms=mt_ms,
-            audio_sec=asr_res.duration_sec,
-            asr_model=asr_res.model_name,
-            llm_model=llm_model,
-        )
+        if self.timing_log:
+            _append_timing_log(
+                asr_ms=asr_ms,
+                mt_ms=mt_ms,
+                audio_sec=asr_res.duration_sec,
+                asr_model=asr_res.model_name,
+                llm_model=llm_model,
+            )
 
         preset_like = mode.to_preset()
         entry = self.history.add(

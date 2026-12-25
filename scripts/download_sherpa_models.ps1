@@ -38,7 +38,7 @@ foreach ($item in $downloads) {
     Write-Host "Распаковываю $($item.File)..." -ForegroundColor Cyan
     $py = Join-Path (Split-Path -Parent $PSScriptRoot) ".venv\Scripts\python.exe"
     if (-not (Test-Path $py)) { $py = "python" }
-    & $py -c "import sys, tarfile; tf = tarfile.open(sys.argv[1], 'r:bz2'); tf.extractall(sys.argv[2]); tf.close()" $archive $ModelsDir
+    & $py -c "import sys, tarfile; tf = tarfile.open(sys.argv[1], 'r:bz2'); tf.extractall(sys.argv[2], filter='data'); tf.close()" $archive $ModelsDir
     if ($LASTEXITCODE -ne 0) {
         throw "Ошибка распаковки: $archive"
     }

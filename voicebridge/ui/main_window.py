@@ -392,19 +392,15 @@ class MainWindow(QMainWindow):
         sd_lay.addWidget(self.srv_info)
 
         s_btns = QHBoxLayout()
-        btn_check = QPushButton("Обновить статус")
-        btn_check.setToolTip("Проверить, запущен ли переводчик на этом компьютере.")
-        btn_check.clicked.connect(self.server_check_requested.emit)
-        btn_start = QPushButton("Включить переводчик")
-        btn_start.setToolTip("Запустит локальный переводчик (или подключится к уже запущенному).")
-        btn_start.clicked.connect(self.server_start_requested.emit)
+        self.btn_start_srv = QPushButton("Запустить")
+        self.btn_start_srv.setToolTip("Запустит локальный переводчик (или подключится к уже запущенному).")
+        self.btn_start_srv.clicked.connect(self.server_start_requested.emit)
         self.btn_stop_srv = QPushButton("Выключить")
         self.btn_stop_srv.setToolTip(
             "Выключит переводчик, только если его запустил сам VoiceBridge (чужие программы не тронет)."
         )
         self.btn_stop_srv.clicked.connect(self.server_stop_requested.emit)
-        s_btns.addWidget(btn_check)
-        s_btns.addWidget(btn_start)
+        s_btns.addWidget(self.btn_start_srv)
         s_btns.addWidget(self.btn_stop_srv)
         s_btns.addStretch(1)
         sd_lay.addLayout(s_btns)
@@ -972,6 +968,9 @@ class MainWindow(QMainWindow):
         self.sidebar_server_lbl.setText(f"{sym} Переводчик: {badge.lower()}")
         self.sidebar_server_lbl.setToolTip(f"Переводчик: {badge}")
         self.sidebar_server_lbl.setStyleSheet(f"color: {color}; font-size: 12px; font-weight: 600;")
+        # Show only the single relevant action button (no clutter when already running!)
+        self.btn_start_srv.setVisible(st.state in ("stopped", "error"))
+        self.btn_stop_srv.setVisible(st.we_started and st.state in ("ready_owned", "starting"))
         self.btn_stop_srv.setEnabled(st.we_started and st.state in ("ready_owned", "starting"))
 
     def set_dictation_state(self, state: str, message: str = "") -> None:
@@ -1186,7 +1185,7 @@ class MainWindow(QMainWindow):
         d = self.files_out_edit.text().strip()
         if not d and self.files_list.count() > 0:
             d = str(Path(self.files_list.item(0).text()).parent)
-        if d and Path(d).exists():
+        if d and Path(d).is_dir():
             os.startfile(d)
 
     def _emit_files_start(self) -> None:

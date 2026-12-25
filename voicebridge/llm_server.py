@@ -12,9 +12,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .config import TMP_DIR, AppSettings, DictionaryRule, ModeConfig, Preset
+from .config import DATA_DIR, TMP_DIR, AppSettings, DictionaryRule, ModeConfig, Preset
 from .dictionary import dictionary_prompt_hint
-from .net_guard import assert_url_allowed
+from .logging_utils import append_log_line
+from .net_guard import assert_url_allowed, is_local_host
 from .text_cleanup import clean_fillers
 from .text_processor import build_hymt_messages, detect_model_kind
 
@@ -115,6 +116,15 @@ class LLMServerManager:
         env["TEMP"] = str(TMP_DIR)
         env["TMP"] = str(TMP_DIR)
 
+        bind_host = (self.settings.llm_host or "127.0.0.1").strip()
+        if self.settings.local_only and (
+            bind_host in ("0.0.0.0", "::", "") or not is_local_host(bind_host)
+        ):
+            raise ValueError(
+                f"Запуск llama-server на «{bind_host}» заблокирован режимом local_only. "
+                "Используйте 127.0.0.1 или localhost."
+            )
+
         cmd = [
             str(exe),
             "-m",
@@ -133,7 +143,7 @@ class LLMServerManager:
             "auto",
             "--jinja",
             "--host",
-            self.settings.llm_host,
+            bind_host,
             "--port",
             str(self.settings.llm_port),
             "--no-webui",
@@ -250,7 +260,12 @@ class LLMServerManager:
         if not model.exists():
             return self._set_error(f"Не найдена модель GGUF: {model}", on_status)
 
-        cmd, env = self.build_launch_spec(exe, model)
+        try:
+            cmd, env = self.build_launch_spec(exe, model)
+        except ValueError as exc:
+            append_log_line(f"llm_error | blocked bind: {exc}")
+            return self._set_error(str(exc), on_status)
+
         backend_hint = "Vulkan GPU" if self.effective_backend() == "vulkan" else "RAM (0 VRAM)"
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         with self._lock:
@@ -260,27 +275,46 @@ class LLMServerManager:
         if on_status:
             on_status(self.get_status())
 
+        err_log_path = DATA_DIR / "llama-server.err.log"
+        err_fh = None
         try:
+            err_log_path.parent.mkdir(parents=True, exist_ok=True)
+            err_fh = err_log_path.open("w", encoding="utf-8", errors="replace")
             proc = subprocess.Popen(
                 cmd,
                 env=env,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=err_fh,
                 creationflags=creation_flags,
                 text=True,
             )
+            err_fh.close()
+            err_fh = None
         except Exception as exc:
+            if err_fh is not None:
+                err_fh.close()
+            append_log_line(f"llm_error | spawn failed ({backend_hint}): {exc}")
             return self._set_error(f"Не удалось запустить llama-server: {exc}", on_status)
 
         with self._lock:
             self._proc = proc
             self._we_started = True
+        append_log_line(f"llm_start | backend={self.effective_backend()} | exe={exe.name} | model={model.name} | pid={proc.pid}")
 
         deadline = time.time() + max(10, int(self.settings.llm_startup_timeout_sec))
         while time.time() < deadline:
             if proc.poll() is not None:
+                tail = ""
+                try:
+                    if err_log_path.exists():
+                        raw_tail = err_log_path.read_text(encoding="utf-8", errors="ignore").strip()
+                        tail = raw_tail.splitlines()[-1][:240] if raw_tail else ""
+                except OSError:
+                    pass
+                detail = f" ({tail})" if tail else ""
+                append_log_line(f"llm_error | exit={proc.returncode} | backend={self.effective_backend()}{detail}")
                 return self._set_error(
-                    f"llama-server завершился при старте (код {proc.returncode})", on_status
+                    f"llama-server завершился при старте (код {proc.returncode}){detail}", on_status
                 )
             ok, mid = self.probe(timeout=1.5)
             if ok:
@@ -289,11 +323,13 @@ class LLMServerManager:
                     self._state = "ready_owned"
                     self._message = f"Готово (PID {proc.pid}, {backend_hint})"
                 st = self.get_status()
+                append_log_line(f"llm_ready | backend={self.effective_backend()} | model={st.active_model} | pid={proc.pid}")
                 if on_status:
                     on_status(st)
                 return st
             time.sleep(0.5)
 
+        append_log_line(f"llm_error | timeout | backend={self.effective_backend()}")
         return self._set_error("Таймаут ожидания запуска llama-server", on_status)
 
     def shutdown_if_owned(self) -> bool:

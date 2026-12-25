@@ -41,9 +41,11 @@ class SingleInstanceGuard(QObject):
         return True
 
     def listen(self) -> bool:
-        """Start listening as the primary instance."""
+        """Start listening as the primary instance (restricted to the current OS user)."""
         QLocalServer.removeServer(self.key)
         server = QLocalServer(self)
+        if hasattr(QLocalServer, "SocketOption") and hasattr(QLocalServer.SocketOption, "UserAccessOption"):
+            server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
         if not server.listen(self.key):
             return False
         server.newConnection.connect(self._handle_connection)
