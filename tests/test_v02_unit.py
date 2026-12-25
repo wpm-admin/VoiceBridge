@@ -328,12 +328,26 @@ class TestASRAdaptersAndRouter(unittest.TestCase):
                 asr_provider="auto",
                 whisper_cli_exe=str(w_exe),
                 whisper_model_path=str(w_model),
+                sherpa_parakeet_dir=str(Path(td) / "missing_parakeet"),
+                sherpa_whisper_dir=str(Path(td) / "missing_whisper"),
             )
             mgr = ASRManager(settings)
             chosen_it = mgr.resolve_provider_id("it")
             self.assertEqual(chosen_it, "whisper_cpp")
             chosen_auto = mgr.resolve_provider_id("auto")
             self.assertEqual(chosen_auto, "parakeet")
+
+            # When sherpa-onnx Parakeet dir exists, auto mode prefers sherpa_onnx over legacy parakeet.dll
+            s_parakeet = Path(td) / "sherpa_parakeet"
+            s_parakeet.mkdir()
+            settings_sherpa = AppSettings(
+                asr_provider="auto",
+                sherpa_parakeet_dir=str(s_parakeet),
+                sherpa_whisper_dir=str(Path(td) / "missing_whisper"),
+                whisper_cli_exe=str(Path(td) / "missing_whisper.exe"),
+                whisper_model_path=str(Path(td) / "missing_whisper.bin"),
+            )
+            self.assertEqual(ASRManager(settings_sherpa).resolve_provider_id("auto"), "sherpa_onnx")
 
 
 class TestTTSSeam(unittest.TestCase):
