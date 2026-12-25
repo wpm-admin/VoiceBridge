@@ -433,6 +433,20 @@ class TestSoundFxRegression(unittest.TestCase):
             self.assertTrue(flags & winsound.SND_MEMORY)
             self.assertFalse(flags & winsound.SND_ASYNC)
 
+    def test_marimba_chimes_are_valid_short_mono_pcm(self) -> None:
+        import io
+        import wave
+        from voicebridge import sound_fx
+
+        for raw in (sound_fx._get_start_chime(), sound_fx._get_stop_chime()):
+            self.assertTrue(raw.startswith(b"RIFF"))
+            with wave.open(io.BytesIO(raw), "rb") as wf:
+                self.assertEqual(wf.getnchannels(), 1)
+                self.assertEqual(wf.getsampwidth(), 2)
+                dur = wf.getnframes() / float(wf.getframerate())
+                self.assertGreater(dur, 0.1)
+                self.assertLess(dur, 0.3)
+
 
 if __name__ == "__main__":
     unittest.main()
