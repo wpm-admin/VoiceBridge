@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..config import SUPPORTED_LANGUAGES, ModeConfig
+from .theme import ThemePalette, get_palette
 
 
 class _DotsMeter(QWidget):
@@ -23,10 +24,15 @@ class _DotsMeter(QWidget):
         self._state = "idle"
         self._level = 0.0
         self._phase = 0.0
+        self._palette = get_palette("dark")
         self._timer = QTimer(self)
         self._timer.setInterval(50)
         self._timer.timeout.connect(self._tick)
         self._timer.start()
+
+    def set_palette(self, palette: ThemePalette) -> None:
+        self._palette = palette
+        self.update()
 
     def set_state(self, state: str) -> None:
         self._state = state
@@ -55,28 +61,30 @@ class _DotsMeter(QWidget):
             if self._state == "recording":
                 wave = 0.5 + 0.5 * math.sin(self._phase + i * 0.7)
                 amp = 3.2 + (self._level * 12.0 * (0.45 + 0.55 * wave))
-                color = QColor("#2dd4bf")
+                color = QColor(self._palette.accent)
                 p.setBrush(color)
                 p.setPen(Qt.PenStyle.NoPen)
                 p.drawRoundedRect(x - 2.0, cy - amp / 2.0, 4.0, amp, 2.0, 2.0)
             elif self._state in ("transcribing", "translating"):
                 pulse = 0.35 + 0.65 * (0.5 + 0.5 * math.sin(self._phase * 1.4 - i * 0.65))
-                color = QColor("#5eead4" if self._state == "transcribing" else "#fbbf24")
+                color = QColor(self._palette.accent_hover if self._state == "transcribing" else self._palette.warn_fg)
                 color.setAlphaF(pulse)
                 p.setBrush(color)
                 p.setPen(Qt.PenStyle.NoPen)
                 r = 2.0 + pulse * 1.4
                 p.drawEllipse(x - r, cy - r, r * 2.0, r * 2.0)
             elif self._state == "done":
-                p.setBrush(QColor("#34d399"))
+                p.setBrush(QColor(self._palette.ok_fg))
                 p.setPen(Qt.PenStyle.NoPen)
                 p.drawEllipse(x - 2.0, cy - 2.0, 4.0, 4.0)
             elif self._state == "error":
-                p.setBrush(QColor("#f87171"))
+                p.setBrush(QColor(self._palette.err_fg))
                 p.setPen(Qt.PenStyle.NoPen)
                 p.drawEllipse(x - 2.0, cy - 2.0, 4.0, 4.0)
             else:
-                p.setBrush(QColor(210, 220, 230, 125))
+                idle_c = QColor(self._palette.pill_muted)
+                idle_c.setAlpha(140)
+                p.setBrush(idle_c)
                 p.setPen(Qt.PenStyle.NoPen)
                 p.drawEllipse(x - 1.9, cy - 1.9, 3.8, 3.8)
 
@@ -104,6 +112,7 @@ class FloatingOverlay(QWidget):
         self._drag_offset: QPoint | None = None
         self._state = "idle"
         self._mode = ModeConfig()
+        self._palette = get_palette("dark")
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 8, 12, 8)
@@ -114,45 +123,18 @@ class FloatingOverlay(QWidget):
         self.mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.mic_btn.setToolTip("Старт / Стоп записи")
         self.mic_btn.clicked.connect(self.toggle_record.emit)
-        self._style_mic("idle")
 
         self.dots = _DotsMeter(self)
 
         self.mode_btn = QPushButton("Auto · чист. ⌄")
         self.mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.mode_btn.setStyleSheet(
-            """
-            QPushButton {
-                background: transparent;
-                border: none;
-                color: #f0f6fc;
-                font-size: 12px;
-                font-weight: 600;
-                padding: 3px 6px;
-                border-radius: 6px;
-            }
-            QPushButton:hover { background: rgba(255,255,255,0.08); }
-            """
-        )
         self.mode_btn.clicked.connect(self._show_mode_menu)
 
         self.more_btn = QPushButton("•••")
         self.more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.more_btn.setFixedWidth(26)
-        self.more_btn.setStyleSheet(
-            """
-            QPushButton {
-                background: transparent;
-                border: none;
-                color: #b1bac4;
-                font-size: 12px;
-                padding: 3px 2px;
-                border-radius: 6px;
-            }
-            QPushButton:hover { background: rgba(255,255,255,0.08); color: #fff; }
-            """
-        )
         self.more_btn.clicked.connect(self._show_more_menu)
+        self.apply_theme("dark")
 
         layout.addWidget(self.mic_btn)
         layout.addWidget(self.dots)
@@ -176,17 +158,52 @@ class FloatingOverlay(QWidget):
         y = geo.y() + geo.height() - self.height() - 28
         self.move(x, y)
 
+    def apply_theme(self, theme: str = "dark") -> None:
+        pal = get_palette(theme)
+        self._palette = pal
+        self.dots.set_palette(pal)
+        self.mode_btn.setStyleSheet(
+            f"""
+            QPushButton {{
+                background: transparent;
+                border: none;
+                color: {pal.pill_fg};
+                font-size: 12px;
+                font-weight: 600;
+                padding: 3px 6px;
+                border-radius: 6px;
+            }}
+            QPushButton:hover {{ background: {pal.pill_hover}; }}
+            """
+        )
+        self.more_btn.setStyleSheet(
+            f"""
+            QPushButton {{
+                background: transparent;
+                border: none;
+                color: {pal.pill_muted};
+                font-size: 12px;
+                padding: 3px 2px;
+                border-radius: 6px;
+            }}
+            QPushButton:hover {{ background: {pal.pill_hover}; color: {pal.pill_fg}; }}
+            """
+        )
+        self._style_mic(self._state)
+        self.update()
+
     def _style_mic(self, state: str) -> None:
+        pal = self._palette
         if state == "recording":
-            border, bg, fg = "#2dd4bf", "#164e4a", "#5eead4"
+            border, bg, fg = pal.accent, pal.accent_soft, pal.accent
         elif state in ("transcribing", "translating"):
-            border, bg, fg = "#fbbf24", "#453311", "#fde68a"
+            border, bg, fg = pal.warn_fg, pal.badge_bg, pal.warn_fg
         elif state == "error":
-            border, bg, fg = "#f87171", "#4a1d1f", "#fecaca"
+            border, bg, fg = pal.err_fg, pal.danger_bg, pal.err_fg
         elif state == "done":
-            border, bg, fg = "#34d399", "#134330", "#6ee7b7"
+            border, bg, fg = pal.ok_fg, pal.badge_bg, pal.ok_fg
         else:
-            border, bg, fg = "#525d69", "rgba(255,255,255,0.06)", "#e6edf3"
+            border, bg, fg = pal.pill_border, "transparent", pal.pill_fg
         self.mic_btn.setStyleSheet(
             f"""
             QPushButton {{
@@ -197,7 +214,7 @@ class FloatingOverlay(QWidget):
                 font-size: 10px;
                 padding: 0px;
             }}
-            QPushButton:hover {{ border-color: #2dd4bf; }}
+            QPushButton:hover {{ border-color: {pal.accent}; }}
             """
         )
 
@@ -304,14 +321,16 @@ class FloatingOverlay(QWidget):
         menu.exec(self.more_btn.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 6)))
 
     def paintEvent(self, _event) -> None:  # noqa: N802
+        pal = self._palette
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = self.rect().adjusted(1, 1, -1, -1)
         path = QPainterPath()
         path.addRoundedRect(rect, 18, 18)
-        p.fillPath(path, QColor(24, 27, 30, 232))
-        border_color = QColor("#2dd4bf") if self._state == "recording" else QColor(72, 82, 92, 180)
-        p.setPen(QPen(border_color, 1.2))
+        r, g, b, a = pal.pill_bg
+        p.fillPath(path, QColor(r, g, b, a))
+        border_color = QColor(pal.accent) if self._state == "recording" else QColor(pal.pill_border)
+        p.setPen(QPen(border_color, 1.3))
         p.drawPath(path)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802

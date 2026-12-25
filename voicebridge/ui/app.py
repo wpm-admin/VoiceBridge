@@ -35,7 +35,7 @@ from ..storage import HistoryEntry, HistoryStore
 from ..subtitles import process_media_file
 from .main_window import MainWindow
 from .overlay import FloatingOverlay
-from .theme import DARK_QSS
+from .theme import build_qss
 
 
 def _set_windows_app_id() -> None:
@@ -90,9 +90,9 @@ class VoiceBridgeController:
     def __init__(self, app: QApplication) -> None:
         self.app = app
         self.app.setQuitOnLastWindowClosed(False)
-        self.app.setStyleSheet(DARK_QSS)
 
         self.settings = load_settings()
+        self.app.setStyleSheet(build_qss(self.settings.theme))
         self.presets = load_presets()
         self.rules = load_dictionary()
         self.history = HistoryStore()
@@ -117,6 +117,7 @@ class VoiceBridgeController:
         self.window.set_asr_capabilities(self.asr.supports_forced_language())
 
         self.overlay = FloatingOverlay()
+        self.overlay.apply_theme(self.settings.theme)
         self.overlay.set_mode(self.settings.current_mode())
 
         self.tray = QSystemTrayIcon(self.icon, self.app)
@@ -172,6 +173,7 @@ class VoiceBridgeController:
         self.window.server_start_requested.connect(self.start_server_async)
         self.window.server_stop_requested.connect(self.stop_server_async)
         self.window.mode_changed.connect(self.update_mode)
+        self.window.theme_changed.connect(self.set_theme)
         self.window.settings_saved.connect(self._on_settings_saved)
         self.window.presets_saved.connect(self._on_presets_saved)
         self.window.dictionary_saved.connect(self._on_dictionary_saved)
@@ -361,14 +363,24 @@ class VoiceBridgeController:
         self.overlay.set_mode(mode)
         self.window.sync_mode(mode)
 
+    def set_theme(self, theme: str) -> None:
+        normalized = "light" if (theme or "").strip().lower() == "light" else "dark"
+        self.settings.theme = normalized
+        save_settings(self.settings)
+        self.app.setStyleSheet(build_qss(normalized))
+        self.window.apply_theme(normalized)
+        self.overlay.apply_theme(normalized)
+
     def _on_settings_saved(self, s: AppSettings) -> None:
         self.settings = s
         save_settings(s)
+        self.app.setStyleSheet(build_qss(s.theme))
         self.llm.update_settings(s)
         self.asr.update_settings(s)
         self.window.set_server_backend_label(self.llm.backend_label())
         self.window.set_asr_capabilities(self.asr.supports_forced_language())
         self.window.sync_settings(s)
+        self.overlay.apply_theme(s.theme)
         self.overlay.set_mode(s.current_mode())
         self._apply_hotkey()
         if s.show_overlay:

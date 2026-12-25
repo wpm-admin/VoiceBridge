@@ -156,6 +156,7 @@ class AppSettings:
     cleanup_enabled: bool = True
 
     # Dictation UX
+    theme: str = "dark"  # "dark" | "light"
     hotkey: str = "<alt>+<win>"
     active_preset_id: str = "ru_to_en_llm"
     auto_paste: bool = True

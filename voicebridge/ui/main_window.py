@@ -49,6 +49,7 @@ from ..dictionary import apply_dictionary, export_dictionary_json, import_dictio
 from ..llm_server import ServerStatus
 from ..storage import HistoryEntry
 from ..text_processor import detect_model_kind
+from .theme import get_palette
 
 
 class MainWindow(QMainWindow):
@@ -60,6 +61,7 @@ class MainWindow(QMainWindow):
     server_stop_requested = Signal()
     preset_selected = Signal(str)
     mode_changed = Signal(object)  # ModeConfig
+    theme_changed = Signal(str)  # "dark" | "light"
     settings_saved = Signal(object)  # AppSettings
     presets_saved = Signal(list)  # list[Preset]
     dictionary_saved = Signal(list)  # list[DictionaryRule]
@@ -91,6 +93,9 @@ class MainWindow(QMainWindow):
         self._selected_entry_id: int | None = None
         self._editing_preset_idx: int = -1
         self._asr_supports_forced_lang: bool = False
+        self._theme: str = (settings.theme or "dark").strip().lower()
+        self._last_server_status: ServerStatus | None = None
+        self._last_mic_color_role: str = "muted"
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -174,9 +179,17 @@ class MainWindow(QMainWindow):
 
         lay.addStretch(1)
 
-        self.sidebar_server_lbl = QLabel("● Переводчик: проверка…")
+        self.sidebar_server_lbl = QLabel("○ Выключен")
         self.sidebar_server_lbl.setObjectName("MutedText")
         lay.addWidget(self.sidebar_server_lbl)
+        lay.addSpacing(8)
+        self.btn_theme_toggle = QPushButton("☀" if self._theme == "dark" else "☾")
+        self.btn_theme_toggle.setObjectName("ThemeBtn")
+        self.btn_theme_toggle.setFixedWidth(36)
+        self.btn_theme_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_theme_toggle.setToolTip("Переключить тему (тёмная / светлая)")
+        self.btn_theme_toggle.clicked.connect(self._on_theme_toggle_clicked)
+        lay.addWidget(self.btn_theme_toggle)
         return bar
 
     # ---------- Page 0: Status ----------
@@ -199,8 +212,8 @@ class MainWindow(QMainWindow):
 
         hdr = QHBoxLayout()
         self.srv_title_lbl = QLabel("Переводчик текста")
-        self.srv_title_lbl.setStyleSheet("font-weight: 650; font-size: 14px;")
-        self.srv_badge = QLabel("Проверка…")
+        self.srv_title_lbl.setObjectName("CardTitle")
+        self.srv_badge = QLabel("○ Проверка…")
         self.srv_badge.setStyleSheet(
             "background: #232a31; border-radius: 10px; padding: 3px 10px; font-size: 12px;"
         )
@@ -619,7 +632,7 @@ class MainWindow(QMainWindow):
         self.dict_test_in.setPlaceholderText("Введите фразу, например: в чикауке упала фетка на prot")
         self.dict_test_in.textChanged.connect(self._update_dict_preview)
         self.dict_test_out = QLabel("—")
-        self.dict_test_out.setStyleSheet("color: #4de2cf; padding-top: 2px;")
+        self.dict_test_out.setStyleSheet(f"color: {get_palette(self._theme).accent}; padding-top: 2px;")
         tl.addWidget(self.dict_test_in)
         tl.addWidget(self.dict_test_out)
         lay.addWidget(test_card)
@@ -723,6 +736,9 @@ class MainWindow(QMainWindow):
         ux_card.setObjectName("Card")
         uf = QFormLayout(ux_card)
         uf.setContentsMargins(16, 14, 16, 14)
+        self.st_theme = QComboBox()
+        self.st_theme.addItem("Тёмная (Obsidian + Amber)", "dark")
+        self.st_theme.addItem("Светлая (Warm Paper + Tangerine)", "light")
         self.st_hotkey = QLineEdit()
         self.st_hotkey.setPlaceholderText("<alt>+<win>")
         self.st_mic = QComboBox()
@@ -748,6 +764,7 @@ class MainWindow(QMainWindow):
         self.st_paste_delay.setRange(0, 1500)
         self.st_show_overlay = QCheckBox("Показывать плавающий HUD-оверлей")
         self.st_start_min = QCheckBox("Запускать свёрнутым в трей")
+        uf.addRow("Тема интерфейса:", self.st_theme)
         uf.addRow("Глобальный хоткей (Toggle):", self.st_hotkey)
         uf.addRow("Микрофон:", mic_row)
         uf.addRow("Уровень сигнала:", self.mic_level_bar)
@@ -768,34 +785,68 @@ class MainWindow(QMainWindow):
         return scroll
 
     # ---------- Sync helpers ----------
+    def apply_theme(self, theme: str = "dark") -> None:
+        self._theme = "light" if (theme or "").strip().lower() == "light" else "dark"
+        pal = get_palette(self._theme)
+        self.btn_theme_toggle.setText("☀" if self._theme == "dark" else "☾")
+        self.btn_theme_toggle.setToolTip(
+            "Переключить на светлую тему" if self._theme == "dark" else "Переключить на тёмную тему"
+        )
+        self.dict_test_out.setStyleSheet(f"color: {pal.accent}; padding-top: 2px;")
+        ti = self.st_theme.findData(self._theme)
+        if ti >= 0 and self.st_theme.currentIndex() != ti:
+            self.st_theme.blockSignals(True)
+            self.st_theme.setCurrentIndex(ti)
+            self.st_theme.blockSignals(False)
+        if self._last_server_status is not None:
+            self.update_server_status(self._last_server_status)
+        self._apply_mic_label_color()
+
+    def _on_theme_toggle_clicked(self) -> None:
+        next_theme = "light" if self._theme == "dark" else "dark"
+        self.apply_theme(next_theme)
+        self.theme_changed.emit(next_theme)
+
+    def _apply_mic_label_color(self) -> None:
+        pal = get_palette(self._theme)
+        if self._last_mic_color_role == "error":
+            color = pal.err_fg
+        elif self._last_mic_color_role == "warn":
+            color = pal.warn_fg
+        else:
+            color = pal.text_muted
+        self.status_mic_lbl.setStyleSheet(f"color: {color}; font-size: 12px;")
+
     def update_server_status(self, st: ServerStatus) -> None:
+        self._last_server_status = st
+        pal = get_palette(self._theme)
         if st.state == "ready_external":
-            badge, color = "Подключён (внешний)", "#38bdf8"
+            badge, sym, color = "Внешний", "◇", pal.external_fg
             hint = "Работает через уже запущенный переводчик на этом ПК (при выходе мы его не закроем)."
         elif st.state == "ready_owned":
-            badge, color = "Включён", "#34d399"
+            badge, sym, color = "Включён", "●", pal.ok_fg
             hint = "Переводчик готов к работе."
         elif st.state == "starting":
-            badge, color = "Загружается…", "#fbbf24"
+            badge, sym, color = "Загрузка…", "◐", pal.warn_fg
             hint = "Загружаю модель перевода — это займёт пару секунд…"
         elif st.state == "error":
-            badge, color = "Ошибка", "#f87171"
+            badge, sym, color = "Ошибка", "▲", pal.err_fg
             hint = st.message or "Не удалось запустить переводчик."
         else:
-            badge, color = "Выключен", "#9ba5b0"
+            badge, sym, color = "Выключен", "○", pal.idle_fg
             hint = "Выключен (включается автоматически, когда нужна галочка «Переводить»)."
 
-        self.srv_badge.setText(badge)
+        self.srv_badge.setText(f"{sym} {badge}")
         self.srv_badge.setStyleSheet(
-            f"background: #1b2228; border: 1px solid {color}; color: {color}; "
+            f"background: {pal.badge_bg}; border: 1.5px solid {color}; color: {color}; "
             "border-radius: 10px; padding: 3px 10px; font-size: 12px; font-weight: 600;"
         )
         model_info = f"Модель: {st.active_model}" if st.active_model else ""
         tech = " · ".join(x for x in (model_info, st.base_url) if x)
         self.srv_info.setText(f"{hint}\n{tech}" if tech else hint)
-        self.sidebar_server_lbl.setText(f"● {badge}")
+        self.sidebar_server_lbl.setText(f"{sym} {badge}")
         self.sidebar_server_lbl.setToolTip(f"Переводчик: {badge}")
-        self.sidebar_server_lbl.setStyleSheet(f"color: {color}; font-size: 12px;")
+        self.sidebar_server_lbl.setStyleSheet(f"color: {color}; font-size: 12px; font-weight: 600;")
         self.btn_stop_srv.setEnabled(st.we_started and st.state in ("ready_owned", "starting"))
 
     def set_dictation_state(self, state: str, message: str = "") -> None:
@@ -943,6 +994,7 @@ class MainWindow(QMainWindow):
         self.st_mpv_path.setText(s.mpv_path)
         self.st_hotkey.setText(s.hotkey)
         self.hotkey_badge.setText(f"Хоткей: {s.hotkey}")
+        self.apply_theme(s.theme)
         self.sync_mode(s.current_mode())
         self.refresh_mic_list(refresh_audio=False, preferred_name=s.mic_device_name, preferred_index=s.mic_device)
         self.st_autopaste.setChecked(s.auto_paste)
@@ -1228,9 +1280,11 @@ class MainWindow(QMainWindow):
         self.st_mic.blockSignals(False)
 
         resolved = resolve_input_device(preferred_name, preferred_index, devices=devs)
-        color = "#f87171" if not resolved.available else ("#fbbf24" if resolved.fallback_used else "#8b949e")
+        self._last_mic_color_role = (
+            "error" if not resolved.available else ("warn" if resolved.fallback_used else "muted")
+        )
         self.status_mic_lbl.setText(f"Микрофон: {resolved.message}")
-        self.status_mic_lbl.setStyleSheet(f"color: {color}; font-size: 12px;")
+        self._apply_mic_label_color()
         if not self.btn_mic_test.isChecked():
             self.mic_test_lbl.setText(resolved.message)
 
@@ -1273,6 +1327,7 @@ class MainWindow(QMainWindow):
             translate_enabled=self.mode_translate_chk.isChecked(),
             target_lang=str(self.mode_tgt_combo.currentData() or "en"),
             cleanup_enabled=self.mode_cleanup_chk.isChecked(),
+            theme=str(self.st_theme.currentData() or self._theme),
             hotkey=self.st_hotkey.text().strip() or "<alt>+<win>",
             active_preset_id=self._settings.active_preset_id,
             auto_paste=self.st_autopaste.isChecked(),
