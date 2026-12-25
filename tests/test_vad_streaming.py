@@ -448,5 +448,64 @@ class TestSoundFxRegression(unittest.TestCase):
                 self.assertLess(dur, 0.2)
 
 
+class TestSherpaModelUnload(unittest.TestCase):
+    def test_switching_between_parakeet_and_whisper_unloads_unused_model(self) -> None:
+        from types import SimpleNamespace
+        from voicebridge.asr.sherpa import SherpaOnnxProvider
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            p_dir = root / "parakeet"
+            w_dir = root / "whisper"
+            p_dir.mkdir()
+            w_dir.mkdir()
+            for name in ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"):
+                (p_dir / name).write_bytes(b"x")
+            for name in ("encoder.onnx", "decoder.onnx", "tokens.txt"):
+                (w_dir / name).write_bytes(b"x")
+
+            created: list[str] = []
+
+            class _FakeRecognizer:
+                def __init__(self, tag: str) -> None:
+                    self.tag = tag
+
+            class _FakeOffline:
+                @staticmethod
+                def from_transducer(**_kw):
+                    created.append("parakeet")
+                    return _FakeRecognizer("parakeet")
+
+                @staticmethod
+                def from_whisper(**kw):
+                    lang = kw.get("language", "")
+                    created.append(f"whisper:{lang}")
+                    return _FakeRecognizer(f"whisper:{lang}")
+
+            fake_sherpa = SimpleNamespace(OfflineRecognizer=_FakeOffline)
+            prov = SherpaOnnxProvider(parakeet_dir=p_dir, whisper_dir=w_dir)
+            with patch.object(prov, "_import_sherpa", return_value=fake_sherpa):
+                p = prov._load_parakeet()
+                self.assertEqual(p.tag, "parakeet")
+                self.assertIsNotNone(prov._parakeet)
+                self.assertIsNone(prov._whisper)
+
+                w_ja = prov._load_whisper("ja")
+                self.assertEqual(w_ja.tag, "whisper:ja")
+                self.assertIsNone(prov._parakeet)
+                self.assertIsNotNone(prov._whisper)
+
+                w_zh = prov._load_whisper("zh")
+                self.assertEqual(w_zh.tag, "whisper:zh")
+                self.assertIsNone(prov._parakeet)
+
+                p2 = prov._load_parakeet()
+                self.assertEqual(p2.tag, "parakeet")
+                self.assertIsNone(prov._whisper)
+                self.assertEqual(prov._whisper_lang, "")
+
+            self.assertEqual(created, ["parakeet", "whisper:ja", "whisper:zh", "parakeet"])
+
+
 if __name__ == "__main__":
     unittest.main()

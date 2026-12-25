@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import os
 import threading
 import wave
@@ -93,6 +94,10 @@ class SherpaOnnxProvider:
         if self._parakeet is not None:
             return self._parakeet
         assert self.parakeet_dir is not None
+        if self._whisper is not None:
+            self._whisper = None
+            self._whisper_lang = ""
+            gc.collect()
         sherpa = self._import_sherpa()
         enc = _find_onnx(self.parakeet_dir, "encoder")
         dec = _find_onnx(self.parakeet_dir, "decoder")
@@ -117,6 +122,16 @@ class SherpaOnnxProvider:
         lang = "" if language == "auto" else language
         if self._whisper is not None and self._whisper_lang == lang:
             return self._whisper
+        unloaded = False
+        if self._parakeet is not None:
+            self._parakeet = None
+            unloaded = True
+        if self._whisper is not None:
+            self._whisper = None
+            self._whisper_lang = ""
+            unloaded = True
+        if unloaded:
+            gc.collect()
         sherpa = self._import_sherpa()
         enc = _find_onnx(self.whisper_dir, "encoder")
         dec = _find_onnx(self.whisper_dir, "decoder")
