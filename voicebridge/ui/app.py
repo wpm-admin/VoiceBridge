@@ -31,6 +31,7 @@ from ..config import (
 from ..hotkey import GlobalHotkeyManager
 from ..llm_server import LLMServerManager, ServerStatus
 from ..pipeline import DictationPipeline
+from ..sound_fx import play_start_sound, play_stop_sound
 from ..storage import HistoryEntry, HistoryStore
 from ..subtitles import process_media_file
 from .main_window import MainWindow
@@ -174,6 +175,7 @@ class VoiceBridgeController:
         self.window.server_stop_requested.connect(self.stop_server_async)
         self.window.mode_changed.connect(self.update_mode)
         self.window.theme_changed.connect(self.set_theme)
+        self.window.compute_mode_changed.connect(self.set_compute_mode)
         self.window.settings_saved.connect(self._on_settings_saved)
         self.window.presets_saved.connect(self._on_presets_saved)
         self.window.dictionary_saved.connect(self._on_dictionary_saved)
@@ -280,6 +282,8 @@ class VoiceBridgeController:
                 )
                 self.mic_crash.record_success()
                 self.mic_log.reset()
+                if self.settings.sound_feedback:
+                    play_start_sound()
                 msg = (
                     f"Запись ({resolved.display_name})… нажмите хоткей ещё раз"
                     if not resolved.fallback_used
@@ -309,6 +313,8 @@ class VoiceBridgeController:
         TMP_DIR.mkdir(parents=True, exist_ok=True)
         wav_path = TMP_DIR / "_vb_dictation.wav"
         dur = self.recorder.stop_to_wav(wav_path)
+        if self.settings.sound_feedback:
+            play_stop_sound()
         if dur < 0.25:
             self._busy_dictation = False
             self.bridge.dictation_state.emit("idle", "Слишком короткая запись.")
@@ -370,6 +376,28 @@ class VoiceBridgeController:
         self.app.setStyleSheet(build_qss(normalized))
         self.window.apply_theme(normalized)
         self.overlay.apply_theme(normalized)
+
+    def set_compute_mode(self, backend: str) -> None:
+        """Toggle CPU (0 VRAM) <-> GPU (Vulkan) from the top bar; restarts only owned llama-server."""
+        mode = "vulkan" if (backend or "").strip().lower() == "vulkan" else "cpu"
+        self.settings.llm_backend = mode
+        self.settings.asr_device = mode
+        save_settings(self.settings)
+        self.llm.update_settings(self.settings)
+        self.asr.update_settings(self.settings)
+        self.window.set_server_backend_label(self.llm.backend_label())
+        self.window.sync_compute_button(mode)
+        self.window.sync_settings(self.settings)
+
+        def restart_if_owned() -> None:
+            if self.llm.we_started:
+                self.llm.shutdown_if_owned()
+                st = self.llm.ensure_started(on_status=self.bridge.server_status.emit)
+                self.bridge.server_status.emit(st)
+            else:
+                self.bridge.server_status.emit(self.llm.refresh_status())
+
+        threading.Thread(target=restart_if_owned, daemon=True).start()
 
     def _on_settings_saved(self, s: AppSettings) -> None:
         self.settings = s

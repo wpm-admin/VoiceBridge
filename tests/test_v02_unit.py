@@ -359,5 +359,22 @@ class TestTTSSeam(unittest.TestCase):
         self.assertTrue(hasattr(TTSProvider, "synth"))
 
 
+class TestSoundFeedback(unittest.TestCase):
+    def test_build_chime_wav_is_valid_short_mono_pcm(self) -> None:
+        import io
+        import wave
+
+        from voicebridge.sound_fx import build_chime_wav
+
+        raw = build_chime_wav(660.0, 920.0, duration_ms=85, volume=0.14)
+        self.assertTrue(raw.startswith(b"RIFF"))
+        with wave.open(io.BytesIO(raw), "rb") as wf:
+            self.assertEqual(wf.getnchannels(), 1)
+            self.assertEqual(wf.getsampwidth(), 2)
+            dur = wf.getnframes() / float(wf.getframerate())
+            self.assertGreater(dur, 0.05)
+            self.assertLess(dur, 0.2)
+
+
 if __name__ == "__main__":
     unittest.main()

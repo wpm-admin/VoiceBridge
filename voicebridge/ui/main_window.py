@@ -63,6 +63,7 @@ class MainWindow(QMainWindow):
     preset_selected = Signal(str)
     mode_changed = Signal(object)  # ModeConfig
     theme_changed = Signal(str)  # "dark" | "light"
+    compute_mode_changed = Signal(str)  # "cpu" | "vulkan"
     settings_saved = Signal(object)  # AppSettings
     presets_saved = Signal(list)  # list[Preset]
     dictionary_saved = Signal(list)  # list[DictionaryRule]
@@ -164,7 +165,21 @@ class MainWindow(QMainWindow):
         self.sidebar_server_lbl = QLabel("○ Выключен")
         self.sidebar_server_lbl.setObjectName("MutedText")
         b_lay.addWidget(self.sidebar_server_lbl)
-        b_lay.addSpacing(10)
+        b_lay.addSpacing(8)
+
+        is_gpu = (self._settings.llm_backend or "cpu").strip().lower() == "vulkan"
+        self.btn_compute_toggle = QPushButton("GPU" if is_gpu else "CPU")
+        self.btn_compute_toggle.setObjectName("ComputeBtn")
+        self.btn_compute_toggle.setCheckable(True)
+        self.btn_compute_toggle.setChecked(is_gpu)
+        self.btn_compute_toggle.setFixedWidth(56)
+        self.btn_compute_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_compute_toggle.setToolTip(
+            "Режим вычислений: CPU (0 VRAM — удобно во время игр) / GPU (Vulkan — быстрее на видеокарте)."
+        )
+        self.btn_compute_toggle.toggled.connect(self._on_compute_toggled)
+        b_lay.addWidget(self.btn_compute_toggle)
+        b_lay.addSpacing(6)
 
         self.btn_theme_toggle = QPushButton("☀" if self._theme == "dark" else "☾")
         self.btn_theme_toggle.setObjectName("ThemeBtn")
@@ -808,6 +823,7 @@ class MainWindow(QMainWindow):
         self.mic_test_lbl.setObjectName("MutedText")
 
         self.st_autopaste = QCheckBox("Автовставка Ctrl+V (результат остаётся в буфере)")
+        self.st_sound_feedback = QCheckBox("Короткий звуковой сигнал при старте и остановке записи")
         self.st_paste_delay = QSpinBox()
         self.st_paste_delay.setRange(0, 1500)
         self.st_show_overlay = QCheckBox("Показывать плавающий HUD-оверлей")
@@ -819,6 +835,7 @@ class MainWindow(QMainWindow):
         uf.addRow("", self.mic_test_lbl)
         uf.addRow("Задержка перед Ctrl+V (мс):", self.st_paste_delay)
         uf.addRow("", self.st_autopaste)
+        uf.addRow("", self.st_sound_feedback)
         uf.addRow("", self.st_show_overlay)
         uf.addRow("", self.st_start_min)
         lay.addWidget(ux_card)
@@ -854,6 +871,18 @@ class MainWindow(QMainWindow):
         next_theme = "light" if self._theme == "dark" else "dark"
         self.apply_theme(next_theme)
         self.theme_changed.emit(next_theme)
+
+    def _on_compute_toggled(self, checked: bool) -> None:
+        mode = "vulkan" if checked else "cpu"
+        self.btn_compute_toggle.setText("GPU" if checked else "CPU")
+        self.compute_mode_changed.emit(mode)
+
+    def sync_compute_button(self, backend: str) -> None:
+        is_gpu = (backend or "cpu").strip().lower() == "vulkan"
+        self.btn_compute_toggle.blockSignals(True)
+        self.btn_compute_toggle.setChecked(is_gpu)
+        self.btn_compute_toggle.setText("GPU" if is_gpu else "CPU")
+        self.btn_compute_toggle.blockSignals(False)
 
     def _apply_mic_label_color(self) -> None:
         pal = get_palette(self._theme)
@@ -1072,7 +1101,9 @@ class MainWindow(QMainWindow):
         self.sync_mode(s.current_mode())
         self.refresh_mic_list(refresh_audio=False, preferred_name=s.mic_device_name, preferred_index=s.mic_device)
         self.st_autopaste.setChecked(s.auto_paste)
+        self.st_sound_feedback.setChecked(s.sound_feedback)
         self.st_paste_delay.setValue(s.paste_delay_ms)
+        self.sync_compute_button(s.llm_backend)
         self.st_show_overlay.setChecked(s.show_overlay)
         self.st_start_min.setChecked(s.start_minimized)
 
@@ -1402,6 +1433,7 @@ class MainWindow(QMainWindow):
             target_lang=str(self.mode_tgt_combo.currentData() or "en"),
             cleanup_enabled=self.mode_cleanup_chk.isChecked(),
             theme=str(self.st_theme.currentData() or self._theme),
+            sound_feedback=self.st_sound_feedback.isChecked(),
             hotkey=self.st_hotkey.text().strip() or "<alt>+<win>",
             active_preset_id=self._settings.active_preset_id,
             auto_paste=self.st_autopaste.isChecked(),

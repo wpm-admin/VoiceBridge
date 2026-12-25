@@ -277,6 +277,28 @@ QPushButton#ThemeBtn:hover {{
     border-color: {p.accent};
 }}
 
+QPushButton#ComputeBtn {{
+    background-color: {p.btn_bg};
+    border: 1px solid {p.border_strong};
+    border-radius: 8px;
+    padding: 4px 10px;
+    color: {p.text_secondary};
+    font-size: 12px;
+    font-weight: 600;
+}}
+
+QPushButton#ComputeBtn:hover {{
+    background-color: {p.btn_hover};
+    border-color: {p.accent};
+    color: {p.text};
+}}
+
+QPushButton#ComputeBtn:checked {{
+    background-color: {p.accent_soft};
+    border: 1px solid {p.accent};
+    color: {p.accent_soft_fg};
+}}
+
 QFrame#Card {{
     background-color: {p.card};
     border: 1px solid {p.border};
