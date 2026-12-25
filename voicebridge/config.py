@@ -143,8 +143,8 @@ class AppSettings:
     parakeet_cuda_dir: str = (
         r"D:\Program Files\FluidVoice\data\FluidVoiceData\Runtimes\parakeet-cpp\parakeet-v0.4.0\cuda"
     )
-    sherpa_parakeet_dir: str = str(MODELS_DIR / "sherpa-parakeet-tdt-0.6b-v3-int8")
-    sherpa_whisper_dir: str = str(MODELS_DIR / "sherpa-whisper-turbo-int8")
+    sherpa_parakeet_dir: str = str(MODELS_DIR / "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8")
+    sherpa_whisper_dir: str = str(MODELS_DIR / "sherpa-onnx-whisper-turbo")
     whisper_cli_exe: str = str(PROJECT_ROOT / "bin" / "whisper-cpp" / "whisper-cli.exe")
     whisper_model_path: str = str(MODELS_DIR / "ggml-large-v3-turbo-q5_0.bin")
     mpv_path: str = r"D:\Program Files\MPV\mpv.com"

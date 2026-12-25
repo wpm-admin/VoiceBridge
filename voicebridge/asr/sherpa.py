@@ -81,7 +81,10 @@ class SherpaOnnxProvider:
         dec = _find_onnx(self.parakeet_dir, "decoder")
         joi = _find_onnx(self.parakeet_dir, "joiner")
         tok = self.parakeet_dir / "tokens.txt"
-        self._parakeet = sherpa.OfflineRecognizer.from_nemo_transducer(
+        factory = getattr(sherpa.OfflineRecognizer, "from_transducer", None) or getattr(
+            sherpa.OfflineRecognizer, "from_nemo_transducer"
+        )
+        self._parakeet = factory(
             encoder=str(enc),
             decoder=str(dec),
             joiner=str(joi),
@@ -126,7 +129,10 @@ class SherpaOnnxProvider:
             )
             stream = recognizer.create_stream()
             stream.accept_waveform(sample_rate, samples)
-            recognizer.decode(stream)
+            if hasattr(recognizer, "decode_stream"):
+                recognizer.decode_stream(stream)
+            else:
+                recognizer.decode(stream)
             text = str(stream.result.text).strip()
             detected = str(getattr(stream.result, "lang", "") or language)
 
