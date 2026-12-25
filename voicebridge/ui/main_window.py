@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QStackedWidget,
     QTableWidget,
@@ -96,6 +97,7 @@ class MainWindow(QMainWindow):
         self._theme: str = (settings.theme or "dark").strip().lower()
         self._last_server_status: ServerStatus | None = None
         self._last_mic_color_role: str = "muted"
+        self._srv_expanded: bool = False
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -103,7 +105,7 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        root.addWidget(self._build_topbar())
+        root.addWidget(self._build_header())
 
         self.stack = QStackedWidget()
         root.addWidget(self.stack, 1)
@@ -132,30 +134,54 @@ class MainWindow(QMainWindow):
         self.hide()
         self.minimized_to_tray.emit()
 
-    # ---------- Top bar (macOS-style horizontal navigation) ----------
-    def _build_topbar(self) -> QWidget:
-        bar = QWidget()
-        bar.setObjectName("TopBar")
-        lay = QHBoxLayout(bar)
-        lay.setContentsMargins(16, 10, 16, 10)
-        lay.setSpacing(6)
+    # ---------- Two-row header: Brand bar + full-width Nav bar ----------
+    def _build_header(self) -> QWidget:
+        wrapper = QWidget()
+        v = QVBoxLayout(wrapper)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
 
-        # Brand icon + name
+        # Row 1: Compact brand icon + "VB" | translator status | theme toggle
+        brand_bar = QWidget()
+        brand_bar.setObjectName("BrandBar")
+        b_lay = QHBoxLayout(brand_bar)
+        b_lay.setContentsMargins(18, 9, 18, 9)
+        b_lay.setSpacing(8)
+
         icon_lbl = QLabel()
         assets_dir = Path(__file__).resolve().parent.parent / "assets"
         icon_path = assets_dir / "icon.png"
         if icon_path.exists():
             icon_lbl.setPixmap(QIcon(str(icon_path)).pixmap(26, 26))
-        brand = QLabel("VoiceBridge")
+        brand = QLabel("VB")
         brand.setObjectName("BrandLabel")
-        self.sidebar_sub_lbl = QLabel(f"v{__version__}")
-        self.sidebar_sub_lbl.setObjectName("VersionBadge")
-        lay.addWidget(icon_lbl)
-        lay.addWidget(brand)
-        lay.addWidget(self.sidebar_sub_lbl)
-        lay.addSpacing(10)
+        brand.setToolTip(f"{APP_NAME} v{__version__}")
+        b_lay.addWidget(icon_lbl)
+        b_lay.addWidget(brand)
 
-        # Horizontal navigation tabs
+        b_lay.addStretch(1)
+
+        self.sidebar_server_lbl = QLabel("○ Выключен")
+        self.sidebar_server_lbl.setObjectName("MutedText")
+        b_lay.addWidget(self.sidebar_server_lbl)
+        b_lay.addSpacing(10)
+
+        self.btn_theme_toggle = QPushButton("☀" if self._theme == "dark" else "☾")
+        self.btn_theme_toggle.setObjectName("ThemeBtn")
+        self.btn_theme_toggle.setFixedWidth(36)
+        self.btn_theme_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_theme_toggle.setToolTip("Переключить тему (тёмная / светлая)")
+        self.btn_theme_toggle.clicked.connect(self._on_theme_toggle_clicked)
+        b_lay.addWidget(self.btn_theme_toggle)
+        v.addWidget(brand_bar)
+
+        # Row 2: Dedicated full-width navigation strip (buttons fit content cleanly)
+        nav_bar = QWidget()
+        nav_bar.setObjectName("NavBar")
+        n_lay = QHBoxLayout(nav_bar)
+        n_lay.setContentsMargins(14, 6, 14, 6)
+        n_lay.setSpacing(4)
+
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
         self.nav_buttons: list[QPushButton] = []
@@ -171,92 +197,43 @@ class MainWindow(QMainWindow):
             btn = QPushButton(label)
             btn.setObjectName("NavBtn")
             btn.setCheckable(True)
+            btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            # Ensure generous width so Qt never clips checked text
+            btn.ensurePolished()
+            fm = btn.fontMetrics()
+            btn.setMinimumWidth(fm.horizontalAdvance(label) + 34)
             btn.clicked.connect(lambda _c=False, i=idx: self.stack.setCurrentIndex(i))
             self.nav_group.addButton(btn, idx)
             self.nav_buttons.append(btn)
-            lay.addWidget(btn)
+            n_lay.addWidget(btn)
+        n_lay.addStretch(1)
+        v.addWidget(nav_bar)
+        return wrapper
 
-        lay.addStretch(1)
-
-        self.sidebar_server_lbl = QLabel("○ Выключен")
-        self.sidebar_server_lbl.setObjectName("MutedText")
-        lay.addWidget(self.sidebar_server_lbl)
-        lay.addSpacing(8)
-        self.btn_theme_toggle = QPushButton("☀" if self._theme == "dark" else "☾")
-        self.btn_theme_toggle.setObjectName("ThemeBtn")
-        self.btn_theme_toggle.setFixedWidth(36)
-        self.btn_theme_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_theme_toggle.setToolTip("Переключить тему (тёмная / светлая)")
-        self.btn_theme_toggle.clicked.connect(self._on_theme_toggle_clicked)
-        lay.addWidget(self.btn_theme_toggle)
-        return bar
-
-    # ---------- Page 0: Status ----------
+    # ---------- Page 0: Status (Dictation first -> Result -> Collapsible Translator) ----------
     def _build_status_page(self) -> QWidget:
         page = QWidget()
+        page.setObjectName("PageBody")
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(24, 22, 24, 22)
+        lay.setContentsMargins(24, 18, 24, 18)
         lay.setSpacing(14)
 
-        title = QLabel("Статус и быстрая диктовка")
+        title = QLabel("Быстрая диктовка")
         title.setObjectName("SectionTitle")
         lay.addWidget(title)
 
-        # Server card
-        srv_card = QFrame()
-        srv_card.setObjectName("AccentCard")
-        s_lay = QVBoxLayout(srv_card)
-        s_lay.setContentsMargins(18, 16, 18, 16)
-        s_lay.setSpacing(8)
-
-        hdr = QHBoxLayout()
-        self.srv_title_lbl = QLabel("Переводчик текста")
-        self.srv_title_lbl.setObjectName("CardTitle")
-        self.srv_badge = QLabel("○ Проверка…")
-        self.srv_badge.setStyleSheet(
-            "background: #232a31; border-radius: 10px; padding: 3px 10px; font-size: 12px;"
-        )
-        hdr.addWidget(self.srv_title_lbl)
-        hdr.addStretch(1)
-        hdr.addWidget(self.srv_badge)
-        s_lay.addLayout(hdr)
-
-        self.srv_info = QLabel("Нужен только если включена галочка «Переводить».")
-        self.srv_info.setObjectName("MutedText")
-        self.srv_info.setWordWrap(True)
-        s_lay.addWidget(self.srv_info)
-
-        s_btns = QHBoxLayout()
-        btn_check = QPushButton("Обновить статус")
-        btn_check.setToolTip("Проверить, запущен ли переводчик на этом компьютере.")
-        btn_check.clicked.connect(self.server_check_requested.emit)
-        btn_start = QPushButton("Включить переводчик")
-        btn_start.setObjectName("PrimaryBtn")
-        btn_start.setToolTip("Запустит локальный переводчик (или подключится к уже запущенному).")
-        btn_start.clicked.connect(self.server_start_requested.emit)
-        self.btn_stop_srv = QPushButton("Выключить")
-        self.btn_stop_srv.setToolTip(
-            "Выключит переводчик, только если его запустил сам VoiceBridge (чужие программы не тронет)."
-        )
-        self.btn_stop_srv.clicked.connect(self.server_stop_requested.emit)
-        s_btns.addWidget(btn_check)
-        s_btns.addWidget(btn_start)
-        s_btns.addWidget(self.btn_stop_srv)
-        s_btns.addStretch(1)
-        s_lay.addLayout(s_btns)
-        lay.addWidget(srv_card)
-
-        # Quick dictation card
+        # 1. Hero Card: Speech language + Translate toggle + Cleanup + Record button
         rec_card = QFrame()
         rec_card.setObjectName("Card")
         r_lay = QVBoxLayout(rec_card)
-        r_lay.setContentsMargins(18, 16, 18, 16)
+        r_lay.setContentsMargins(18, 16, 18, 14)
         r_lay.setSpacing(10)
 
         row = QHBoxLayout()
+        row.setSpacing(10)
         self.mode_src_combo = QComboBox()
-        self.mode_src_combo.setMinimumWidth(115)
+        self.mode_src_combo.setMinimumWidth(130)
         for code, lbl in SUPPORTED_LANGUAGES.items():
             self.mode_src_combo.addItem(lbl, code)
         self.mode_src_combo.currentIndexChanged.connect(self._on_mode_control_changed)
@@ -265,7 +242,7 @@ class MainWindow(QMainWindow):
         self.mode_translate_chk.toggled.connect(self._on_mode_control_changed)
 
         self.mode_tgt_combo = QComboBox()
-        self.mode_tgt_combo.setMinimumWidth(115)
+        self.mode_tgt_combo.setMinimumWidth(130)
         for code, lbl in SUPPORTED_LANGUAGES.items():
             if code != "auto":
                 self.mode_tgt_combo.addItem(lbl, code)
@@ -279,6 +256,7 @@ class MainWindow(QMainWindow):
 
         self.btn_record = QPushButton("Начать запись")
         self.btn_record.setObjectName("PrimaryBtn")
+        self.btn_record.setMinimumWidth(168)
         self.btn_record.clicked.connect(self.toggle_record.emit)
 
         row.addWidget(QLabel("Язык речи:"))
@@ -288,35 +266,37 @@ class MainWindow(QMainWindow):
         row.addWidget(self.mode_tgt_combo)
         row.addSpacing(8)
         row.addWidget(self.mode_cleanup_chk)
-        row.addSpacing(12)
         row.addStretch(1)
         row.addWidget(self.btn_record)
         r_lay.addLayout(row)
 
         meta_row = QHBoxLayout()
-        self.mode_hint_lbl = QLabel("")
-        self.mode_hint_lbl.setObjectName("MutedText")
-        self.mode_hint_lbl.setWordWrap(True)
-        meta_row.addWidget(self.mode_hint_lbl, 1)
+        self.asr_state_lbl = QLabel("Готово к диктовке.")
+        self.asr_state_lbl.setObjectName("SecondaryText")
+        self.status_mic_lbl = QLabel("Микрофон: проверка…")
+        self.status_mic_lbl.setObjectName("MutedText")
+        meta_row.addWidget(self.asr_state_lbl)
+        meta_row.addSpacing(14)
+        meta_row.addWidget(self.status_mic_lbl, 1)
         meta_row.addWidget(self.hotkey_badge)
         r_lay.addLayout(meta_row)
 
-        self.asr_state_lbl = QLabel("Готово к диктовке.")
-        self.asr_state_lbl.setObjectName("MutedText")
-        self.status_mic_lbl = QLabel("Микрофон: проверка…")
-        self.status_mic_lbl.setObjectName("MutedText")
-        r_lay.addWidget(self.asr_state_lbl)
-        r_lay.addWidget(self.status_mic_lbl)
+        self.mode_hint_lbl = QLabel("")
+        self.mode_hint_lbl.setObjectName("MutedText")
+        self.mode_hint_lbl.setWordWrap(True)
+        r_lay.addWidget(self.mode_hint_lbl)
         lay.addWidget(rec_card)
 
-        # Last result card
+        # 2. Main working area: Last result
         last_card = QFrame()
         last_card.setObjectName("Card")
         l_lay = QVBoxLayout(last_card)
         l_lay.setContentsMargins(18, 16, 18, 16)
         l_lay.setSpacing(8)
         lh = QHBoxLayout()
-        lh.addWidget(QLabel("Последний результат"))
+        res_title = QLabel("Последний результат")
+        res_title.setObjectName("CardTitle")
+        lh.addWidget(res_title)
         lh.addStretch(1)
         btn_copy_last = QPushButton("Копировать")
         btn_copy_last.clicked.connect(
@@ -328,7 +308,7 @@ class MainWindow(QMainWindow):
         self.last_raw_edit = QPlainTextEdit()
         self.last_raw_edit.setReadOnly(True)
         self.last_raw_edit.setPlaceholderText("Текст, который услышала программа…")
-        self.last_raw_edit.setMaximumHeight(95)
+        self.last_raw_edit.setMaximumHeight(105)
 
         self.last_final_edit = QPlainTextEdit()
         self.last_final_edit.setReadOnly(True)
@@ -339,6 +319,72 @@ class MainWindow(QMainWindow):
         l_lay.addWidget(QLabel("Готовый текст:"))
         l_lay.addWidget(self.last_final_edit, 1)
         lay.addWidget(last_card, 1)
+
+        # 3. Compact collapsible Translator bar (quiet when OFF; expands when needed/clicked)
+        self.srv_card = QFrame()
+        self.srv_card.setObjectName("Card")
+        s_lay = QVBoxLayout(self.srv_card)
+        s_lay.setContentsMargins(16, 10, 16, 10)
+        s_lay.setSpacing(8)
+
+        hdr = QHBoxLayout()
+        self.srv_title_lbl = QLabel("Переводчик текста")
+        self.srv_title_lbl.setObjectName("CardTitle")
+        self.srv_badge = QLabel("○ Выключен")
+        self.srv_badge.setStyleSheet(
+            "border-radius: 10px; padding: 2px 10px; font-size: 12px;"
+        )
+        self.btn_srv_expand = QPushButton("Подробнее ⌄")
+        self.btn_srv_expand.setObjectName("LinkBtn")
+        self.btn_srv_expand.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_srv_expand.clicked.connect(self._toggle_srv_details)
+
+        self.btn_srv_quick_start = QPushButton("Включить")
+        self.btn_srv_quick_start.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_srv_quick_start.setToolTip(
+            "Запустит локальный переводчик (нужен только при включённой галочке «Переводить»)."
+        )
+        self.btn_srv_quick_start.clicked.connect(self.server_start_requested.emit)
+
+        hdr.addWidget(self.srv_title_lbl)
+        hdr.addSpacing(8)
+        hdr.addWidget(self.srv_badge)
+        hdr.addStretch(1)
+        hdr.addWidget(self.btn_srv_expand)
+        hdr.addWidget(self.btn_srv_quick_start)
+        s_lay.addLayout(hdr)
+
+        self.srv_details = QWidget()
+        sd_lay = QVBoxLayout(self.srv_details)
+        sd_lay.setContentsMargins(0, 4, 0, 2)
+        sd_lay.setSpacing(8)
+
+        self.srv_info = QLabel("Нужен только если включена галочка «Переводить».")
+        self.srv_info.setObjectName("MutedText")
+        self.srv_info.setWordWrap(True)
+        sd_lay.addWidget(self.srv_info)
+
+        s_btns = QHBoxLayout()
+        btn_check = QPushButton("Обновить статус")
+        btn_check.setToolTip("Проверить, запущен ли переводчик на этом компьютере.")
+        btn_check.clicked.connect(self.server_check_requested.emit)
+        btn_start = QPushButton("Включить переводчик")
+        btn_start.setToolTip("Запустит локальный переводчик (или подключится к уже запущенному).")
+        btn_start.clicked.connect(self.server_start_requested.emit)
+        self.btn_stop_srv = QPushButton("Выключить")
+        self.btn_stop_srv.setToolTip(
+            "Выключит переводчик, только если его запустил сам VoiceBridge (чужие программы не тронет)."
+        )
+        self.btn_stop_srv.clicked.connect(self.server_stop_requested.emit)
+        s_btns.addWidget(btn_check)
+        s_btns.addWidget(btn_start)
+        s_btns.addWidget(self.btn_stop_srv)
+        s_btns.addStretch(1)
+        sd_lay.addLayout(s_btns)
+
+        self.srv_details.setVisible(False)
+        s_lay.addWidget(self.srv_details)
+        lay.addWidget(self.srv_card)
         return page
 
     # ---------- Page 1: Files & Subtitles ----------
@@ -839,8 +885,20 @@ class MainWindow(QMainWindow):
         self.srv_badge.setText(f"{sym} {badge}")
         self.srv_badge.setStyleSheet(
             f"background: {pal.badge_bg}; border: 1.5px solid {color}; color: {color}; "
-            "border-radius: 10px; padding: 3px 10px; font-size: 12px; font-weight: 600;"
+            "border-radius: 10px; padding: 2px 10px; font-size: 12px; font-weight: 600;"
         )
+        # Keep the translator bar calm when stopped; highlight subtly only when active or errored
+        want_accent = st.state in ("ready_owned", "ready_external", "starting") or self.mode_translate_chk.isChecked()
+        new_obj = "AccentCard" if want_accent else "Card"
+        if self.srv_card.objectName() != new_obj:
+            self.srv_card.setObjectName(new_obj)
+            self.srv_card.style().unpolish(self.srv_card)
+            self.srv_card.style().polish(self.srv_card)
+        if st.state == "error":
+            self._set_srv_expanded(True)
+
+        self.btn_srv_quick_start.setVisible(st.state in ("stopped", "error") and not self._srv_expanded)
+
         model_info = f"Модель: {st.active_model}" if st.active_model else ""
         tech = " · ".join(x for x in (model_info, st.base_url) if x)
         self.srv_info.setText(f"{hint}\n{tech}" if tech else hint)
@@ -871,10 +929,19 @@ class MainWindow(QMainWindow):
         self.last_final_edit.setPlainText(entry.final_text)
 
     def set_server_backend_label(self, label: str) -> None:
-        short = "на видеокарте (Vulkan)" if "Vulkan" in label else "локально · без нагрузки на видеокарту"
-        self.srv_title_lbl.setText(f"Переводчик текста · {short}")
+        short = "на видеокарте (Vulkan)" if "Vulkan" in label else "локально · 0 VRAM"
+        self.srv_title_lbl.setText(f"Переводчик · {short}")
         self.srv_title_lbl.setToolTip(f"Технический движок: {label}")
-        self.sidebar_sub_lbl.setText(f"v{__version__}")
+
+    def _toggle_srv_details(self) -> None:
+        self._set_srv_expanded(not self._srv_expanded)
+
+    def _set_srv_expanded(self, expanded: bool) -> None:
+        self._srv_expanded = bool(expanded)
+        self.srv_details.setVisible(self._srv_expanded)
+        self.btn_srv_expand.setText("Свернуть ⌃" if self._srv_expanded else "Подробнее ⌄")
+        stopped_or_err = self._last_server_status is None or self._last_server_status.state in ("stopped", "error")
+        self.btn_srv_quick_start.setVisible(stopped_or_err and not self._srv_expanded)
 
     def set_asr_capabilities(self, supports_forced_lang: bool) -> None:
         self._asr_supports_forced_lang = bool(supports_forced_lang)
@@ -914,6 +981,11 @@ class MainWindow(QMainWindow):
     def _on_mode_control_changed(self, *_args) -> None:
         tr = self.mode_translate_chk.isChecked()
         self.mode_tgt_combo.setEnabled(tr)
+        # Auto-expand translator details when translation is turned on; collapse softly when turned off
+        if tr:
+            self._set_srv_expanded(True)
+        elif self._last_server_status is None or self._last_server_status.state != "error":
+            self._set_srv_expanded(False)
         mode = ModeConfig(
             source_lang=str(self.mode_src_combo.currentData() or "auto"),
             translate_enabled=tr,

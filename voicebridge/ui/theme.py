@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
+
+_ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
 
 
 @dataclass(frozen=True)
@@ -159,6 +162,8 @@ def get_palette(theme: str = "dark") -> ThemePalette:
 
 def build_qss(theme: str = "dark") -> str:
     p = get_palette(theme)
+    check_file = "check_dark.png" if p.name == "dark" else "check_light.png"
+    check_url = (_ASSETS_DIR / check_file).as_posix()
     return f"""
 * {{
     font-family: "Segoe UI", system-ui, sans-serif;
@@ -179,7 +184,12 @@ QScrollArea {{
     border: none;
 }}
 
-#TopBar {{
+#BrandBar {{
+    background-color: {p.topbar};
+    border-bottom: 1px solid {p.border};
+}}
+
+#NavBar {{
     background-color: {p.topbar};
     border-bottom: 1px solid {p.border};
 }}
@@ -189,28 +199,19 @@ QScrollArea {{
     font-weight: 700;
     color: {p.text};
     padding: 0px;
-}}
-
-#VersionBadge {{
-    color: {p.text_muted};
-    font-size: 11px;
-    font-weight: 600;
-    padding: 2px 7px;
-    border-radius: 6px;
-    background-color: {p.badge_bg};
-    border: 1px solid {p.border};
+    letter-spacing: 0.4px;
 }}
 
 #SectionTitle {{
-    font-size: 21px;
+    font-size: 20px;
     font-weight: 700;
     color: {p.text};
-    padding-bottom: 4px;
+    padding-bottom: 2px;
 }}
 
 #CardTitle {{
     font-size: 14px;
-    font-weight: 650;
+    font-weight: 600;
     color: {p.text};
 }}
 
@@ -228,11 +229,11 @@ QPushButton#NavBtn {{
     background: transparent;
     border: none;
     border-bottom: 2px solid transparent;
-    border-radius: 8px;
+    border-radius: 7px;
     text-align: center;
-    padding: 6px 10px;
+    padding: 7px 14px;
     color: {p.text_secondary};
-    font-weight: 500;
+    font-weight: 600;
 }}
 
 QPushButton#NavBtn:hover {{
@@ -244,7 +245,21 @@ QPushButton#NavBtn:checked {{
     background-color: {p.accent_soft};
     color: {p.accent_soft_fg};
     border-bottom: 2px solid {p.accent};
-    font-weight: 650;
+    font-weight: 600;
+}}
+
+QPushButton#LinkBtn {{
+    background: transparent;
+    border: none;
+    padding: 4px 8px;
+    color: {p.text_secondary};
+    font-weight: 500;
+    border-radius: 6px;
+}}
+
+QPushButton#LinkBtn:hover {{
+    background-color: {p.btn_bg};
+    color: {p.text};
 }}
 
 QPushButton#ThemeBtn {{
@@ -403,6 +418,7 @@ QCheckBox::indicator:hover {{
 QCheckBox::indicator:checked {{
     background-color: {p.accent};
     border-color: {p.accent};
+    image: url("{check_url}");
 }}
 
 QProgressBar {{
