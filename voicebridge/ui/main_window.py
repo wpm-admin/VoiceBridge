@@ -4,10 +4,11 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QAbstractSpinBox,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -51,6 +52,16 @@ from ..llm_server import ServerStatus
 from ..storage import HistoryEntry
 from ..text_processor import detect_model_kind
 from .theme import get_palette
+
+
+class _IgnoreWheelFilter(QObject):
+    """Prevents accidental mouse-wheel edits on numeric inputs & dropdowns while scrolling."""
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if event.type() == QEvent.Type.Wheel:
+            event.ignore()
+            return True
+        return super().eventFilter(obj, event)
 
 
 class MainWindow(QMainWindow):
@@ -99,6 +110,7 @@ class MainWindow(QMainWindow):
         self._last_server_status: ServerStatus | None = None
         self._last_mic_color_role: str = "muted"
         self._srv_expanded: bool = False
+        self._no_wheel_filter = _IgnoreWheelFilter(self)
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -740,11 +752,17 @@ class MainWindow(QMainWindow):
         self.st_llm_host = QLineEdit()
         self.st_llm_port = QSpinBox()
         self.st_llm_port.setRange(1024, 65535)
+        self.st_llm_port.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.st_llm_port.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.st_llm_threads = QSpinBox()
         self.st_llm_threads.setRange(1, 64)
+        self.st_llm_threads.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.st_llm_threads.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.st_llm_ctx = QSpinBox()
         self.st_llm_ctx.setRange(512, 32768)
         self.st_llm_ctx.setSingleStep(512)
+        self.st_llm_ctx.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.st_llm_ctx.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.st_llm_autostart = QCheckBox(
             "Автоматически запускать llama-server при старте, если он ещё не запущен"
         )
@@ -826,6 +844,8 @@ class MainWindow(QMainWindow):
         self.st_sound_feedback = QCheckBox("Короткий звуковой сигнал при старте и остановке записи")
         self.st_paste_delay = QSpinBox()
         self.st_paste_delay.setRange(0, 1500)
+        self.st_paste_delay.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.st_paste_delay.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.st_show_overlay = QCheckBox("Показывать плавающий HUD-оверлей")
         self.st_start_min = QCheckBox("Запускать свёрнутым в трей")
         uf.addRow("Тема интерфейса:", self.st_theme)
@@ -845,6 +865,22 @@ class MainWindow(QMainWindow):
         btn_save.clicked.connect(self._save_settings)
         lay.addWidget(btn_save, alignment=Qt.AlignmentFlag.AlignLeft)
         lay.addStretch(1)
+
+        # Block mouse-wheel scrolling from silently changing numbers or dropdowns in Settings
+        for w in (
+            self.st_llm_model,
+            self.st_llm_backend,
+            self.st_llm_model_kind,
+            self.st_llm_port,
+            self.st_llm_threads,
+            self.st_llm_ctx,
+            self.st_asr_provider,
+            self.st_asr_device,
+            self.st_theme,
+            self.st_mic,
+            self.st_paste_delay,
+        ):
+            w.installEventFilter(self._no_wheel_filter)
 
         scroll.setWidget(inner)
         return scroll
