@@ -4,6 +4,7 @@ import io
 import math
 import struct
 import sys
+import threading
 import wave
 
 
@@ -50,8 +51,8 @@ _STOP_CHIME: bytes | None = None
 def _get_start_chime() -> bytes:
     global _START_CHIME
     if _START_CHIME is None:
-        # Clear upward ping audible in headphones (660 Hz -> 960 Hz, 110 ms)
-        _START_CHIME = build_chime_wav(660.0, 960.0, duration_ms=110, volume=0.38)
+        # Clear upward ping (660 Hz -> 960 Hz, 110 ms)
+        _START_CHIME = build_chime_wav(660.0, 960.0, duration_ms=110, volume=0.28)
     return _START_CHIME
 
 
@@ -59,19 +60,30 @@ def _get_stop_chime() -> bytes:
     global _STOP_CHIME
     if _STOP_CHIME is None:
         # Clear downward confirmation ping (780 Hz -> 480 Hz, 95 ms)
-        _STOP_CHIME = build_chime_wav(780.0, 480.0, duration_ms=95, volume=0.32)
+        _STOP_CHIME = build_chime_wav(780.0, 480.0, duration_ms=95, volume=0.24)
     return _STOP_CHIME
+
+
+def _play_wav_sync(wav_bytes: bytes) -> None:
+    if sys.platform != "win32":
+        return
+    import winsound
+
+    # Python's winsound forbids combining SND_MEMORY with SND_ASYNC, so run synchronously
+    # on a short daemon thread instead of passing SND_ASYNC.
+    winsound.PlaySound(wav_bytes, winsound.SND_MEMORY | winsound.SND_NODEFAULT)
 
 
 def _play_wav_async(wav_bytes: bytes) -> None:
     if sys.platform != "win32":
         return
-    try:
-        import winsound
+    def _worker() -> None:
+        try:
+            _play_wav_sync(wav_bytes)
+        except Exception:
+            pass
 
-        winsound.PlaySound(wav_bytes, winsound.SND_MEMORY | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
-    except Exception:
-        pass
+    threading.Thread(target=_worker, daemon=True).start()
 
 
 def play_start_sound() -> None:

@@ -414,5 +414,25 @@ class TestOverlayPreviewBanner(unittest.TestCase):
         ov.close()
 
 
+class TestSoundFxRegression(unittest.TestCase):
+    def test_play_wav_sync_does_not_combine_snd_memory_and_snd_async(self) -> None:
+        import sys
+        import winsound
+        from voicebridge import sound_fx
+
+        if sys.platform != "win32":
+            self.skipTest("Windows-only winsound check")
+
+        calls: list[int] = []
+        with patch.object(winsound, "PlaySound", side_effect=lambda _b, flags: calls.append(flags)):
+            sound_fx._play_wav_sync(sound_fx._get_start_chime())
+            sound_fx._play_wav_sync(sound_fx._get_stop_chime())
+
+        self.assertEqual(len(calls), 2)
+        for flags in calls:
+            self.assertTrue(flags & winsound.SND_MEMORY)
+            self.assertFalse(flags & winsound.SND_ASYNC)
+
+
 if __name__ == "__main__":
     unittest.main()
