@@ -133,11 +133,29 @@ class SherpaOnnxProvider:
         self._whisper_lang = lang
         return self._whisper
 
-    def transcribe_wav(self, wav_path: Path, language: str = "auto") -> ASRResult:
-        wav_path = Path(wav_path).resolve()
-        samples, sample_rate, duration = _read_wav_float32(wav_path)
-        kind = self.select_engine_kind(language)
+    def transcribe_samples(
+        self,
+        samples,
+        sample_rate: int = 16000,
+        language: str = "auto",
+    ) -> ASRResult:
+        """Transcribe an in-memory 1D mono PCM array (int16 or float32) with zero disk I/O."""
+        import numpy as np
 
+        arr = np.asarray(samples).reshape(-1)
+        if arr.dtype != np.float32:
+            arr = arr.astype(np.float32) / 32768.0
+        duration = len(arr) / float(sample_rate) if sample_rate > 0 else 0.0
+        if len(arr) == 0:
+            kind = self.select_engine_kind(language)
+            label = (
+                "sherpa-onnx Parakeet v3 (CPU)"
+                if kind == "parakeet"
+                else f"sherpa-onnx Whisper ({language.upper()}, CPU)"
+            )
+            return ASRResult(text="", words=[], language=language, model_name=label, duration_sec=0.0)
+
+        kind = self.select_engine_kind(language)
         with self._lock:
             recognizer = (
                 self._load_parakeet()
@@ -145,7 +163,7 @@ class SherpaOnnxProvider:
                 else self._load_whisper(language)
             )
             stream = recognizer.create_stream()
-            stream.accept_waveform(sample_rate, samples)
+            stream.accept_waveform(int(sample_rate), arr)
             if hasattr(recognizer, "decode_stream"):
                 recognizer.decode_stream(stream)
             else:
@@ -153,7 +171,11 @@ class SherpaOnnxProvider:
             text = str(stream.result.text).strip()
             detected = str(getattr(stream.result, "lang", "") or language)
 
-        model_label = "sherpa-onnx Parakeet v3 (CPU)" if kind == "parakeet" else f"sherpa-onnx Whisper ({language.upper()}, CPU)"
+        model_label = (
+            "sherpa-onnx Parakeet v3 (CPU)"
+            if kind == "parakeet"
+            else f"sherpa-onnx Whisper ({language.upper()}, CPU)"
+        )
         return ASRResult(
             text=text,
             words=[],
@@ -161,6 +183,11 @@ class SherpaOnnxProvider:
             model_name=model_label,
             duration_sec=duration,
         )
+
+    def transcribe_wav(self, wav_path: Path, language: str = "auto") -> ASRResult:
+        wav_path = Path(wav_path).resolve()
+        samples, sample_rate, _duration = _read_wav_float32(wav_path)
+        return self.transcribe_samples(samples, sample_rate, language=language)
 
     def close(self) -> None:
         with self._lock:

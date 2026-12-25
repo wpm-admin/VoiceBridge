@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import threading
+import uuid
+import wave
 from pathlib import Path
 
-from ..config import AppSettings
+from ..config import TMP_DIR, AppSettings
 from .base import ASRProvider, ASRResult
 from .parakeet import ParakeetProvider
 from .sherpa import SherpaOnnxProvider
@@ -128,6 +130,39 @@ class ASRManager:
     def transcribe_wav(self, wav_path: Path, language: str = "auto") -> ASRResult:
         provider = self.get_provider(language=language)
         return provider.transcribe_wav(wav_path, language=language)
+
+    def transcribe_samples(
+        self,
+        samples,
+        sample_rate: int = 16000,
+        language: str = "auto",
+    ) -> ASRResult:
+        """Transcribe in-memory PCM samples; falls back to an auto-cleaned tmp WAV if needed."""
+        provider = self.get_provider(language=language)
+        fn = getattr(provider, "transcribe_samples", None)
+        if callable(fn):
+            return fn(samples, sample_rate, language=language)
+
+        import numpy as np
+
+        arr = np.asarray(samples)
+        if arr.dtype != np.int16:
+            arr = (np.clip(arr, -1.0, 1.0) * 32767.0).astype(np.int16)
+        TMP_DIR.mkdir(parents=True, exist_ok=True)
+        tmp_wav = TMP_DIR / f"_vb_chunk_{uuid.uuid4().hex}.wav"
+        try:
+            with wave.open(str(tmp_wav), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(int(sample_rate))
+                wf.writeframes(arr.tobytes())
+            return provider.transcribe_wav(tmp_wav, language=language)
+        finally:
+            if tmp_wav.exists():
+                try:
+                    tmp_wav.unlink()
+                except OSError:
+                    pass
 
     def close(self) -> None:
         with self._lock:

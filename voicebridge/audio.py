@@ -222,6 +222,38 @@ class AudioRecorder:
         with self._lock:
             return sum(len(c) for c in self._chunks)
 
+    def drain_samples(self):
+        """Return newly captured int16 samples since last drain and clear internal queue."""
+        with self._lock:
+            if not self._recording or not self._chunks:
+                return None
+            chunks = self._chunks
+            self._chunks = []
+        np = _import_np()
+        return np.concatenate(chunks, axis=0)
+
+    def stop_and_drain(self):
+        """Stop recording, discard recorder buffer, and return trailing int16 samples."""
+        with self._lock:
+            stream = self._stream
+            self._stream = None
+            self._recording = False
+            chunks = self._chunks
+            self._chunks = []
+            self._level_cb = None
+
+        if stream is not None:
+            try:
+                stream.stop()
+                stream.close()
+            except Exception:
+                pass
+
+        if not chunks:
+            return None
+        np = _import_np()
+        return np.concatenate(chunks, axis=0)
+
     def snapshot_to_wav(self, out_path: Path) -> tuple[float, int]:
         """Write current recording buffer to WAV without stopping recording.
 

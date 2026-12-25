@@ -996,9 +996,12 @@ class MainWindow(QMainWindow):
         self.last_raw_edit.setPlainText(entry.raw_text)
         self.last_final_edit.setPlainText(entry.final_text)
 
-    def set_live_preview_text(self, text: str) -> None:
-        """Show live transcribed preview in the main window while recording."""
-        self.last_raw_edit.setPlainText(f"{text} …")
+    def set_live_preview_text(self, raw_text: str, final_text: str = "") -> None:
+        """Show live transcribed (and optionally translated) preview while recording."""
+        if raw_text:
+            self.last_raw_edit.setPlainText(f"{raw_text} …")
+        if final_text:
+            self.last_final_edit.setPlainText(f"{final_text} …")
 
     def set_server_backend_label(self, label: str) -> None:
         if "нет Vulkan" in label:

@@ -34,6 +34,7 @@ from ..llm_server import LLMServerManager, ServerStatus
 from ..pipeline import DictationPipeline
 from ..sound_fx import play_start_sound, play_stop_sound
 from ..storage import HistoryEntry, HistoryStore
+from ..stream_pipeline import ChunkedStreamSession
 from ..subtitles import process_media_file
 from .main_window import MainWindow
 from .overlay import FloatingOverlay
@@ -84,7 +85,7 @@ class _Bridge(QObject):
     server_status = Signal(object)  # ServerStatus
     dictation_state = Signal(str, str)  # state, message
     dictation_done = Signal(object, bool, float)  # HistoryEntry, auto_pasted, elapsed_sec
-    live_preview = Signal(str)
+    live_preview = Signal(str, str)
     files_log = Signal(str)
     files_progress = Signal(int, bool)
     history_changed = Signal()
@@ -112,6 +113,7 @@ class VoiceBridgeController:
         self._busy_files = False
         self._last_text = ""
         self._preview_worker: LivePreviewWorker | None = None
+        self._stream_session: ChunkedStreamSession | None = None
 
         self.icon = _load_app_icon()
         self.app.setWindowIcon(self.icon)
@@ -319,18 +321,29 @@ class VoiceBridgeController:
                 self.mic_log.reset()
                 if self.settings.sound_feedback:
                     play_start_sound()
-                # Live preview runs only for fast Parakeet languages (skip heavy Whisper for JA/ZH)
+                # Chunked VAD streaming for fast Parakeet languages; keep single-shot fallback for others
                 if self.settings.live_preview and self.settings.source_lang not in ("ja", "zh"):
-                    preview_wav = TMP_DIR / "_vb_live_preview.wav"
-                    self._preview_worker = LivePreviewWorker(
-                        recorder=self.recorder,
-                        asr=self.asr,
-                        wav_path=preview_wav,
-                        language=self.settings.source_lang,
-                        on_preview=self.bridge.live_preview.emit,
-                        interval_sec=1.1,
-                    )
-                    self._preview_worker.start()
+                    if self.asr.resolve_provider_id(self.settings.source_lang) == "sherpa_onnx":
+                        self._stream_session = ChunkedStreamSession(
+                            recorder=self.recorder,
+                            asr=self.asr,
+                            processor=self.pipeline.processor,
+                            mode=self.settings.current_mode(),
+                            rules=list(self.rules),
+                            on_preview=self.bridge.live_preview.emit,
+                        )
+                        self._stream_session.start()
+                    else:
+                        preview_wav = TMP_DIR / "_vb_live_preview.wav"
+                        self._preview_worker = LivePreviewWorker(
+                            recorder=self.recorder,
+                            asr=self.asr,
+                            wav_path=preview_wav,
+                            language=self.settings.source_lang,
+                            on_preview=lambda txt: self.bridge.live_preview.emit(txt, ""),
+                            interval_sec=1.1,
+                        )
+                        self._preview_worker.start()
                 msg = (
                     f"Запись ({resolved.display_name})… нажмите хоткей ещё раз"
                     if not resolved.fallback_used
@@ -354,6 +367,38 @@ class VoiceBridgeController:
                     msg = f"Два сбоя подряд на «{old_name}» — сбросил на микрофон по умолчанию."
                 if self.mic_log.should_log(msg):
                     self.bridge.dictation_state.emit("error", msg)
+            return
+
+        if self._stream_session is not None:
+            session = self._stream_session
+            self._stream_session = None
+            self._busy_dictation = True
+            mode = self.settings.current_mode()
+            if self.settings.sound_feedback:
+                play_stop_sound()
+            self.bridge.dictation_state.emit("translating" if mode.translate_enabled else "transcribing", "")
+
+            def stream_job() -> None:
+                try:
+                    stream_res = session.finish()
+                    if stream_res.audio_sec < 0.25 and not stream_res.raw_text.strip():
+                        self.bridge.dictation_state.emit("idle", "Слишком короткая запись.")
+                        return
+                    res = self.pipeline.record_stream_result(stream_res, mode)
+                    pasted = copy_and_optionally_paste(
+                        res.entry.final_text,
+                        auto_paste=self.settings.auto_paste,
+                        delay_ms=self.settings.paste_delay_ms,
+                    )
+                    total_sec = (res.asr_ms + res.mt_ms) / 1000.0
+                    self.bridge.dictation_done.emit(res.entry, pasted, total_sec)
+                except Exception as exc:
+                    self.bridge.dictation_state.emit("error", f"Ошибка: {exc}")
+                finally:
+                    session.cleanup()
+                    self._busy_dictation = False
+
+            threading.Thread(target=stream_job, daemon=True).start()
             return
 
         preview_text, preview_dur = "", 0.0
@@ -410,11 +455,12 @@ class VoiceBridgeController:
         self.overlay.set_state(state, message)
         self.window.set_dictation_state(state, message)
 
-    def _on_live_preview(self, text: str) -> None:
-        if not text:
+    def _on_live_preview(self, raw_text: str, final_text: str = "") -> None:
+        if not raw_text and not final_text:
             return
-        self.window.set_live_preview_text(text)
-        snippet = text[-80:] if len(text) > 80 else text
+        self.window.set_live_preview_text(raw_text, final_text)
+        shown = final_text or raw_text
+        snippet = shown[-80:] if len(shown) > 80 else shown
         self.overlay.setToolTip(f"… {snippet}")
 
     def _on_dictation_done(
@@ -631,11 +677,14 @@ class VoiceBridgeController:
         if self._preview_worker is not None:
             self._preview_worker.stop()
             self._preview_worker = None
+        if self._stream_session is not None:
+            self._stream_session.cleanup()
+            self._stream_session = None
         self.hotkey.stop()
         if self.mic_tester.is_running:
             self.mic_tester.stop()
         if self.recorder.is_recording:
-            self.recorder.stop_to_wav(TMP_DIR / "_vb_cancel.wav")
+            self.recorder.stop_and_drain()
         self.asr.close()
         self.llm.shutdown_if_owned()
         self.overlay.hide()

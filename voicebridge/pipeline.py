@@ -10,6 +10,7 @@ from .dictionary import apply_dictionary
 from .llm_server import LLMServerManager
 from .logging_utils import append_log_line
 from .storage import HistoryEntry, HistoryStore
+from .stream_pipeline import StreamResult
 from .text_processor import LocalLlamaProcessor, TextProcessor
 
 
@@ -117,6 +118,53 @@ class DictationPipeline:
             duration_sec=duration_sec,
         )
         return PipelineResult(entry=entry, dict_hits=hits, asr_ms=asr_ms, mt_ms=mt_ms)
+
+    def record_stream_result(
+        self,
+        stream_res: StreamResult,
+        mode: ModeConfig,
+    ) -> PipelineResult:
+        """Persist and log the assembled result of a ChunkedStreamSession."""
+        raw_text = stream_res.raw_text.strip()
+        if not raw_text:
+            raise ValueError("Речь не распознана (пустая запись)")
+
+        dict_text = stream_res.dict_text.strip() or raw_text
+        final_text = stream_res.final_text.strip() or dict_text
+        asr_label = (
+            f"{stream_res.asr_model} [{stream_res.chunk_count}ch]"
+            if stream_res.chunk_count > 1
+            else stream_res.asr_model
+        )
+
+        if self.timing_log:
+            _append_timing_log(
+                asr_ms=stream_res.asr_ms,
+                mt_ms=stream_res.mt_ms,
+                audio_sec=stream_res.audio_sec,
+                asr_model=asr_label,
+                llm_model=stream_res.llm_model,
+            )
+
+        preset_like = mode.to_preset()
+        entry = self.history.add(
+            raw_text=raw_text,
+            dict_text=dict_text,
+            final_text=final_text,
+            source_lang=mode.source_lang,
+            target_lang=mode.effective_target_lang,
+            preset_id=preset_like.id,
+            preset_name=preset_like.name,
+            asr_model=asr_label,
+            llm_model=stream_res.llm_model,
+            duration_sec=stream_res.audio_sec,
+        )
+        return PipelineResult(
+            entry=entry,
+            dict_hits=stream_res.dict_hits,
+            asr_ms=stream_res.asr_ms,
+            mt_ms=stream_res.mt_ms,
+        )
 
     def process_wav(
         self,

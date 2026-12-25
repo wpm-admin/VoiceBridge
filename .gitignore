@@ -13,3 +13,4 @@ models/
 .env.*
 config.local.json
 AGENTS.local.md
+CHANGELOG.local.md
