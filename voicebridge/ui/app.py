@@ -31,7 +31,7 @@ from ..config import (
 from ..hotkey import GlobalHotkeyManager
 from ..live_preview import LivePreviewWorker, is_preview_fresh_enough
 from ..llm_server import LLMServerManager, ServerStatus
-from ..logging_utils import append_log_line
+from ..logging_utils import append_error_trace
 from ..pipeline import DictationPipeline
 from ..sound_fx import play_start_sound, play_stop_sound
 from ..storage import HistoryEntry, HistoryStore
@@ -272,6 +272,7 @@ class VoiceBridgeController:
         try:
             self.hotkey.start(self.settings.hotkey)
         except Exception as exc:
+            append_error_trace("hotkey", exc)
             self.bridge.dictation_state.emit("error", f"Ошибка хоткея: {exc}")
 
     def toggle_mic_test(self, preferred_name: str = "") -> None:
@@ -295,6 +296,7 @@ class VoiceBridgeController:
                 True, f"Слушаю «{resolved.display_name}» — скажите пару слов…"
             )
         except Exception as exc:
+            append_error_trace("mic_test", exc)
             msg = "Микрофон отключён." if is_no_mic_error(exc) else f"Ошибка теста микрофона: {exc}"
             self.window.set_mic_test_state(False, msg)
 
@@ -311,6 +313,7 @@ class VoiceBridgeController:
             )
             if not resolved.available:
                 if self.mic_log.should_log(resolved.message):
+                    append_error_trace("mic_resolve", RuntimeError(resolved.message))
                     self.bridge.dictation_state.emit("error", resolved.message)
                 return
             try:
@@ -367,6 +370,7 @@ class VoiceBridgeController:
                     self.window.sync_settings(self.settings)
                     msg = f"Два сбоя подряд на «{old_name}» — сбросил на микрофон по умолчанию."
                 if self.mic_log.should_log(msg):
+                    append_error_trace("mic_start", exc)
                     self.bridge.dictation_state.emit("error", msg)
             return
 
@@ -394,7 +398,7 @@ class VoiceBridgeController:
                     total_sec = (res.asr_ms + res.mt_ms) / 1000.0
                     self.bridge.dictation_done.emit(res.entry, pasted, total_sec)
                 except Exception as exc:
-                    append_log_line(f"dictation_error | stream | {type(exc).__name__}: {str(exc)[:180]}")
+                    append_error_trace("dictation_stream", exc)
                     self.bridge.dictation_state.emit("error", f"Ошибка: {exc}")
                 finally:
                     session.cleanup()
@@ -442,7 +446,7 @@ class VoiceBridgeController:
                 total_sec = (res.asr_ms + res.mt_ms) / 1000.0
                 self.bridge.dictation_done.emit(res.entry, pasted, total_sec)
             except Exception as exc:
-                append_log_line(f"dictation_error | wav | {type(exc).__name__}: {str(exc)[:180]}")
+                append_error_trace("dictation_wav", exc)
                 self.bridge.dictation_state.emit("error", f"Ошибка: {exc}")
             finally:
                 self._busy_dictation = False
@@ -593,6 +597,7 @@ class VoiceBridgeController:
                 self.bridge.history_changed.emit()
                 self.bridge.dictation_done.emit(res.entry, False, 0.0)
             except Exception as exc:
+                append_error_trace("history_rerun", exc)
                 self.bridge.dictation_state.emit("error", f"Ошибка перевода: {exc}")
 
         threading.Thread(target=job, daemon=True).start()

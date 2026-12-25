@@ -324,5 +324,30 @@ class TestChunkedStreamSession(unittest.TestCase):
             srv.server_close()
 
 
+class TestErrorTraceLogging(unittest.TestCase):
+    def test_append_error_trace_logs_location_and_traceback(self) -> None:
+        from voicebridge.logging_utils import append_error_trace
+
+        with tempfile.TemporaryDirectory() as td:
+            log_p = Path(td) / "vb.log"
+            err_p = Path(td) / "vb.err.log"
+
+            def _failing_helper() -> None:
+                raise ValueError("тестовый сбой потока")
+
+            try:
+                _failing_helper()
+            except Exception as exc:
+                append_error_trace("dictation_stream", exc, log_path=log_p, err_log_path=err_p)
+
+            summary = log_p.read_text(encoding="utf-8")
+            trace = err_p.read_text(encoding="utf-8")
+            self.assertIn("error | dictation_stream |", summary)
+            self.assertIn("_failing_helper", summary)
+            self.assertIn("ValueError: тестовый сбой потока", summary)
+            self.assertIn("Traceback (most recent call last):", trace)
+            self.assertIn("raise ValueError", trace)
+
+
 if __name__ == "__main__":
     unittest.main()
