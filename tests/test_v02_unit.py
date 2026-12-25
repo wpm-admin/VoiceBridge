@@ -289,7 +289,8 @@ class TestASRAdaptersAndRouter(unittest.TestCase):
             prov = SherpaOnnxProvider(parakeet_dir=p_dir, whisper_dir=w_dir)
             self.assertTrue(prov.supports_forced_language)
             self.assertEqual(prov.select_engine_kind("auto"), "parakeet")
-            self.assertEqual(prov.select_engine_kind("it"), "whisper")
+            self.assertEqual(prov.select_engine_kind("ru"), "parakeet")
+            self.assertEqual(prov.select_engine_kind("it"), "parakeet")
             self.assertEqual(prov.select_engine_kind("ja"), "whisper")
             self.assertEqual(prov.select_engine_kind("zh"), "whisper")
 

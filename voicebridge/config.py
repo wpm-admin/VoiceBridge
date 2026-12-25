@@ -117,8 +117,9 @@ class DictionaryRule:
 
 @dataclass
 class AppSettings:
-    # LLM server (portable llama.cpp CPU-only by default -> 0 VRAM; Vulkan optional)
+    # LLM server (portable llama.cpp: CPU 0 VRAM or Vulkan GPU)
     llama_server_exe: str = str(PROJECT_ROOT / "bin" / "llama-cpu" / "llama-server.exe")
+    llama_vulkan_exe: str = str(PROJECT_ROOT / "bin" / "llama-vulkan" / "llama-server.exe")
     llm_model_path: str = str(MODELS_DIR / "HY-MT1.5-1.8B-Q8_0.gguf")
     llm_backend: str = "cpu"  # "cpu" | "vulkan"
     llm_model_kind: str = "auto"  # "auto" | "mt" | "instruct"

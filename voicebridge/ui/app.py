@@ -366,6 +366,7 @@ class VoiceBridgeController:
         self.bridge.history_changed.emit()
 
     def update_mode(self, mode: ModeConfig) -> None:
+        was_translating = bool(self.settings.translate_enabled)
         self.settings.source_lang = mode.source_lang
         self.settings.translate_enabled = mode.translate_enabled
         self.settings.target_lang = mode.target_lang
@@ -373,6 +374,11 @@ class VoiceBridgeController:
         save_settings(self.settings)
         self.overlay.set_mode(mode)
         self.window.sync_mode(mode)
+        # Keep translator lifecycle in sync with the Translate checkbox
+        if was_translating and not mode.translate_enabled:
+            self.stop_server_async()
+        elif (not was_translating) and mode.translate_enabled and self.settings.llm_auto_start:
+            self.start_server_async()
 
     def set_theme(self, theme: str) -> None:
         normalized = "light" if (theme or "").strip().lower() == "light" else "dark"

@@ -41,9 +41,14 @@ class SherpaOnnxProvider:
     def has_parakeet(self) -> bool:
         return self.parakeet_dir is not None and self.parakeet_dir.exists()
 
+    # Languages natively covered by Parakeet TDT v3 (fast ~0.5 s on CPU)
+    _PARAKEET_LANGS = ("auto", "ru", "en", "it", "fr", "de", "es", "pt", "nl", "pl", "uk")
+
     def select_engine_kind(self, language: str) -> str:
-        """Choose 'parakeet' for auto mode (when present) and 'whisper' for explicit language."""
+        """Keep fast Parakeet v3 ONNX for auto & European languages; use Whisper for JA/ZH."""
         lang = (language or "auto").strip().lower()
+        if lang in self._PARAKEET_LANGS and self.has_parakeet():
+            return "parakeet"
         if lang != "auto" and self.supports_forced_language:
             return "whisper"
         if self.has_parakeet():

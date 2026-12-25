@@ -59,21 +59,53 @@ class LLMServerManager:
         with self._lock:
             return self._we_started
 
+    def _has_vulkan_runtime(self, exe: Path) -> bool:
+        if not exe.exists():
+            return False
+        if "llama-cpu" in str(exe).lower():
+            return False
+        return (exe.parent / "ggml-vulkan.dll").exists() or "vulkan" in str(exe).lower()
+
+    def resolve_server_exe(self) -> Path:
+        """Pick the Vulkan llama-server.exe when GPU mode is enabled and available, else CPU."""
+        cpu_exe = Path(self.settings.llama_server_exe)
+        if (self.settings.llm_backend or "cpu").strip().lower() == "vulkan":
+            vk_exe = Path(self.settings.llama_vulkan_exe) if self.settings.llama_vulkan_exe else Path()
+            if vk_exe and self._has_vulkan_runtime(vk_exe):
+                return vk_exe
+            if self._has_vulkan_runtime(cpu_exe):
+                return cpu_exe
+        return cpu_exe
+
+    def effective_backend(self) -> str:
+        """Return the REAL backend ('vulkan' or 'cpu') based on the resolved executable."""
+        if (self.settings.llm_backend or "cpu").strip().lower() != "vulkan":
+            return "cpu"
+        exe = self.resolve_server_exe()
+        return "vulkan" if self._has_vulkan_runtime(exe) else "cpu"
+
     def backend_label(self) -> str:
-        """Honest human-readable label for the configured LLM server binary and backend."""
-        exe_name = Path(self.settings.llama_server_exe or "llama-server.exe").name.lower()
-        engine = "ik_llama.cpp" if "ik_llama" in exe_name or "local-llm" in self.settings.llama_server_exe.lower() else "llama.cpp"
-        backend = (self.settings.llm_backend or "cpu").strip().lower()
-        if backend == "vulkan":
+        """Honest human-readable label for the actual resolved LLM server binary and backend."""
+        exe = self.resolve_server_exe()
+        exe_name = exe.name.lower()
+        engine = "ik_llama.cpp" if "ik_llama" in exe_name else "llama.cpp"
+        want_vk = (self.settings.llm_backend or "cpu").strip().lower() == "vulkan"
+        if self.effective_backend() == "vulkan":
             return f"{engine} · Vulkan / GPU"
+        if want_vk:
+            return f"{engine} · CPU (нет Vulkan-сборки)"
         return f"{engine} · CPU / 0 VRAM"
 
     def build_launch_spec(self, exe: Path, model: Path) -> tuple[list[str], dict[str, str]]:
         """Build command line and environment variables for CPU or Vulkan launch."""
         TMP_DIR.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy()
-        backend = (self.settings.llm_backend or "cpu").strip().lower()
-        if backend == "vulkan":
+        want_vk = (self.settings.llm_backend or "cpu").strip().lower() == "vulkan"
+        use_vk = want_vk and (
+            self._has_vulkan_runtime(exe)
+            or (not exe.exists() and "llama-cpu" not in str(exe).lower())
+        )
+        if use_vk:
             env.pop("CUDA_VISIBLE_DEVICES", None)
             ngl = "99"
         else:
@@ -211,7 +243,7 @@ class LLMServerManager:
                 on_status(st)
             return st
 
-        exe = Path(self.settings.llama_server_exe)
+        exe = self.resolve_server_exe()
         model = Path(self.settings.llm_model_path)
         if not exe.exists():
             return self._set_error(f"Не найден llama-server.exe: {exe}", on_status)
@@ -219,7 +251,7 @@ class LLMServerManager:
             return self._set_error(f"Не найдена модель GGUF: {model}", on_status)
 
         cmd, env = self.build_launch_spec(exe, model)
-        backend_hint = "Vulkan GPU" if self.settings.llm_backend == "vulkan" else "RAM (0 VRAM)"
+        backend_hint = "Vulkan GPU" if self.effective_backend() == "vulkan" else "RAM (0 VRAM)"
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         with self._lock:
             self._state = "starting"

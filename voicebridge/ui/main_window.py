@@ -996,7 +996,12 @@ class MainWindow(QMainWindow):
         self.last_final_edit.setPlainText(entry.final_text)
 
     def set_server_backend_label(self, label: str) -> None:
-        short = "на видеокарте (Vulkan)" if "Vulkan" in label else "локально · 0 VRAM"
+        if "нет Vulkan" in label:
+            short = "CPU (нет Vulkan-сборки)"
+        elif "Vulkan" in label:
+            short = "на видеокарте (Vulkan)"
+        else:
+            short = "локально · CPU / 0 VRAM"
         self.srv_title_lbl.setText(f"Переводчик · {short}")
         self.srv_title_lbl.setToolTip(f"Технический движок: {label}")
 
@@ -1034,15 +1039,20 @@ class MainWindow(QMainWindow):
 
     def _refresh_mode_hint(self) -> None:
         src = str(self.mode_src_combo.currentData() or "auto")
+        tgt = str(self.mode_tgt_combo.currentData() or "en")
         tr = self.mode_translate_chk.isChecked()
         cl = self.mode_cleanup_chk.isChecked()
         parts: list[str] = []
-        if src != "auto" and not self._asr_supports_forced_lang:
-            parts.append("Активный движок распознавания (Parakeet) определяет язык сам — для жёсткого выбора языка подключите Whisper.")
-        if not tr and cl:
+        if tr:
+            src_lbl = "Auto" if src == "auto" else src.upper()
+            clean_note = " + очистка" if cl else ""
+            parts.append(f"Перевод: {src_lbl} → {tgt.upper()}{clean_note}.")
+        elif cl:
             kind = detect_model_kind(self._settings.llm_model_path, override=self._settings.llm_model_kind)
             if kind == "mt":
-                parts.append("Очистка: быстрый фильтр (0 мс), без вызова модели перевода.")
+                parts.append("Очистка: быстрый фильтр (0 мс), переводчик не нужен.")
+        if src in ("ja", "zh") and not self._asr_supports_forced_lang:
+            parts.append("Для JA/ZH подключите Whisper.")
         self.mode_hint_lbl.setText(" ".join(parts) or "Перевод выкл. → текст останется на языке речи.")
 
     def _on_mode_control_changed(self, *_args) -> None:
