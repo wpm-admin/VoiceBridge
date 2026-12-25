@@ -838,6 +838,7 @@ class MainWindow(QMainWindow):
 
         self.st_autopaste = QCheckBox("Автовставка Ctrl+V (результат остаётся в буфере)")
         self.st_sound_feedback = QCheckBox("Короткий звуковой сигнал при старте и остановке записи")
+        self.st_live_preview = QCheckBox("Живой предпросмотр речи во время записи (на лету)")
         self.st_paste_delay = QSpinBox()
         self.st_paste_delay.setRange(0, 1500)
         self.st_paste_delay.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
@@ -852,6 +853,7 @@ class MainWindow(QMainWindow):
         uf.addRow("Задержка перед Ctrl+V (мс):", self.st_paste_delay)
         uf.addRow("", self.st_autopaste)
         uf.addRow("", self.st_sound_feedback)
+        uf.addRow("", self.st_live_preview)
         uf.addRow("", self.st_show_overlay)
         uf.addRow("", self.st_start_min)
         lay.addWidget(ux_card)
@@ -993,6 +995,10 @@ class MainWindow(QMainWindow):
     def set_last_result(self, entry: HistoryEntry) -> None:
         self.last_raw_edit.setPlainText(entry.raw_text)
         self.last_final_edit.setPlainText(entry.final_text)
+
+    def set_live_preview_text(self, text: str) -> None:
+        """Show live transcribed preview in the main window while recording."""
+        self.last_raw_edit.setPlainText(f"{text} …")
 
     def set_server_backend_label(self, label: str) -> None:
         if "нет Vulkan" in label:
@@ -1147,6 +1153,7 @@ class MainWindow(QMainWindow):
         self.refresh_mic_list(refresh_audio=False, preferred_name=s.mic_device_name, preferred_index=s.mic_device)
         self.st_autopaste.setChecked(s.auto_paste)
         self.st_sound_feedback.setChecked(s.sound_feedback)
+        self.st_live_preview.setChecked(s.live_preview)
         self.st_paste_delay.setValue(s.paste_delay_ms)
         self.sync_compute_button(s.llm_backend)
         self.st_show_overlay.setChecked(s.show_overlay)
@@ -1479,6 +1486,7 @@ class MainWindow(QMainWindow):
             cleanup_enabled=self.mode_cleanup_chk.isChecked(),
             theme=str(self.st_theme.currentData() or self._theme),
             sound_feedback=self.st_sound_feedback.isChecked(),
+            live_preview=self.st_live_preview.isChecked(),
             hotkey=self.st_hotkey.text().strip() or "<alt>+<win>",
             active_preset_id=self._settings.active_preset_id,
             auto_paste=self.st_autopaste.isChecked(),

@@ -61,14 +61,25 @@ class DictationPipeline:
         rules: list[DictionaryRule],
         *,
         on_stage: Callable[[str], None] | None = None,
+        prefetched_text: str | None = None,
+        prefetched_duration_sec: float = 0.0,
+        prefetched_model_name: str = "",
     ) -> PipelineResult:
         """Primary v0.2 flow driven by (source_lang, translate_enabled, target_lang, cleanup_enabled)."""
-        if on_stage:
-            on_stage("transcribing")
-        t_asr = time.perf_counter()
-        asr_res = self.asr.transcribe_wav(wav_path, language=mode.source_lang)
-        asr_ms = int(round((time.perf_counter() - t_asr) * 1000))
-        raw_text = asr_res.text.strip()
+        if prefetched_text is not None and prefetched_text.strip():
+            asr_ms = 0
+            raw_text = prefetched_text.strip()
+            asr_model_name = prefetched_model_name or "live-preview"
+            duration_sec = prefetched_duration_sec
+        else:
+            if on_stage:
+                on_stage("transcribing")
+            t_asr = time.perf_counter()
+            asr_res = self.asr.transcribe_wav(wav_path, language=mode.source_lang)
+            asr_ms = int(round((time.perf_counter() - t_asr) * 1000))
+            raw_text = asr_res.text.strip()
+            asr_model_name = asr_res.model_name
+            duration_sec = asr_res.duration_sec
         if not raw_text:
             raise ValueError("Речь не распознана (пустая запись)")
 
@@ -87,8 +98,8 @@ class DictationPipeline:
             _append_timing_log(
                 asr_ms=asr_ms,
                 mt_ms=mt_ms,
-                audio_sec=asr_res.duration_sec,
-                asr_model=asr_res.model_name,
+                audio_sec=duration_sec,
+                asr_model=asr_model_name,
                 llm_model=llm_model,
             )
 
@@ -101,9 +112,9 @@ class DictationPipeline:
             target_lang=mode.effective_target_lang,
             preset_id=preset_like.id,
             preset_name=preset_like.name,
-            asr_model=asr_res.model_name,
+            asr_model=asr_model_name,
             llm_model=llm_model,
-            duration_sec=asr_res.duration_sec,
+            duration_sec=duration_sec,
         )
         return PipelineResult(entry=entry, dict_hits=hits, asr_ms=asr_ms, mt_ms=mt_ms)
 

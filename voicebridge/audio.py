@@ -218,6 +218,30 @@ class AudioRecorder:
             self._recording = True
             self._stream.start()
 
+    def buffered_samples(self) -> int:
+        with self._lock:
+            return sum(len(c) for c in self._chunks)
+
+    def snapshot_to_wav(self, out_path: Path) -> tuple[float, int]:
+        """Write current recording buffer to WAV without stopping recording.
+
+        Returns (duration_sec, sample_count).
+        """
+        with self._lock:
+            if not self._recording or not self._chunks:
+                return 0.0, 0
+            chunks = list(self._chunks)
+
+        np = _import_np()
+        audio = np.concatenate(chunks, axis=0)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with wave.open(str(out_path), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(self.sample_rate)
+            wf.writeframes(audio.tobytes())
+        return len(audio) / float(self.sample_rate), len(audio)
+
     def stop_to_wav(self, out_path: Path) -> float:
         """Stop recording, write PCM16 mono WAV, and return duration in seconds."""
         with self._lock:

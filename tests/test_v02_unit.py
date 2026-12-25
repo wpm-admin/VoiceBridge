@@ -482,5 +482,21 @@ class TestSecurityAndLogging(unittest.TestCase):
             self.assertIn("second line", log_p.read_text(encoding="utf-8"))
 
 
+class TestLivePreview(unittest.TestCase):
+    def test_refresh_and_freshness_helpers(self) -> None:
+        from voicebridge.live_preview import is_preview_fresh_enough, should_refresh_preview
+
+        # Too short (< 1.0 s)
+        self.assertFalse(should_refresh_preview(8000, 0, 16000))
+        # Enough total and delta (>= 0.8 s)
+        self.assertTrue(should_refresh_preview(20000, 0, 16000))
+        # Too little new audio since last pass
+        self.assertFalse(should_refresh_preview(25000, 20000, 16000))
+
+        self.assertTrue(is_preview_fresh_enough(5.2, 5.0, "Привет мир"))
+        self.assertFalse(is_preview_fresh_enough(6.0, 5.0, "Привет мир"))
+        self.assertFalse(is_preview_fresh_enough(5.2, 5.0, ""))
+
+
 if __name__ == "__main__":
     unittest.main()

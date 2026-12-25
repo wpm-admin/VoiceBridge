@@ -160,6 +160,7 @@ class AppSettings:
     # Dictation UX
     theme: str = "dark"  # "dark" | "light"
     sound_feedback: bool = True
+    live_preview: bool = True
     hotkey: str = "<alt>+<win>"
     active_preset_id: str = "ru_to_en_llm"
     auto_paste: bool = True

@@ -29,6 +29,7 @@ from ..config import (
     save_settings,
 )
 from ..hotkey import GlobalHotkeyManager
+from ..live_preview import LivePreviewWorker, is_preview_fresh_enough
 from ..llm_server import LLMServerManager, ServerStatus
 from ..pipeline import DictationPipeline
 from ..sound_fx import play_start_sound, play_stop_sound
@@ -83,6 +84,7 @@ class _Bridge(QObject):
     server_status = Signal(object)  # ServerStatus
     dictation_state = Signal(str, str)  # state, message
     dictation_done = Signal(object, bool, float)  # HistoryEntry, auto_pasted, elapsed_sec
+    live_preview = Signal(str)
     files_log = Signal(str)
     files_progress = Signal(int, bool)
     history_changed = Signal()
@@ -109,6 +111,7 @@ class VoiceBridgeController:
         self._busy_dictation = False
         self._busy_files = False
         self._last_text = ""
+        self._preview_worker: LivePreviewWorker | None = None
 
         self.icon = _load_app_icon()
         self.app.setWindowIcon(self.icon)
@@ -164,6 +167,7 @@ class VoiceBridgeController:
         self.bridge.server_status.connect(self._on_server_status)
         self.bridge.dictation_state.connect(self._on_dictation_state)
         self.bridge.dictation_done.connect(self._on_dictation_done)
+        self.bridge.live_preview.connect(self._on_live_preview)
         self.bridge.files_log.connect(self.window.append_files_log)
         self.bridge.files_progress.connect(self.window.set_files_progress)
         self.bridge.history_changed.connect(
@@ -315,6 +319,18 @@ class VoiceBridgeController:
                 self.mic_log.reset()
                 if self.settings.sound_feedback:
                     play_start_sound()
+                # Live preview runs only for fast Parakeet languages (skip heavy Whisper for JA/ZH)
+                if self.settings.live_preview and self.settings.source_lang not in ("ja", "zh"):
+                    preview_wav = TMP_DIR / "_vb_live_preview.wav"
+                    self._preview_worker = LivePreviewWorker(
+                        recorder=self.recorder,
+                        asr=self.asr,
+                        wav_path=preview_wav,
+                        language=self.settings.source_lang,
+                        on_preview=self.bridge.live_preview.emit,
+                        interval_sec=1.1,
+                    )
+                    self._preview_worker.start()
                 msg = (
                     f"Запись ({resolved.display_name})… нажмите хоткей ещё раз"
                     if not resolved.fallback_used
@@ -340,6 +356,11 @@ class VoiceBridgeController:
                     self.bridge.dictation_state.emit("error", msg)
             return
 
+        preview_text, preview_dur = "", 0.0
+        if self._preview_worker is not None:
+            preview_text, preview_dur = self._preview_worker.stop()
+            self._preview_worker = None
+
         self._busy_dictation = True
         TMP_DIR.mkdir(parents=True, exist_ok=True)
         wav_path = TMP_DIR / "_vb_dictation.wav"
@@ -353,6 +374,7 @@ class VoiceBridgeController:
 
         mode = self.settings.current_mode()
         rules = list(self.rules)
+        use_prefetched = is_preview_fresh_enough(dur, preview_dur, preview_text, max_gap_sec=0.35)
 
         def job() -> None:
             try:
@@ -361,6 +383,9 @@ class VoiceBridgeController:
                     mode,
                     rules,
                     on_stage=lambda stage: self.bridge.dictation_state.emit(stage, ""),
+                    prefetched_text=preview_text if use_prefetched else None,
+                    prefetched_duration_sec=dur,
+                    prefetched_model_name="sherpa-onnx Parakeet v3 (live)" if use_prefetched else "",
                 )
                 pasted = copy_and_optionally_paste(
                     res.entry.final_text,
@@ -384,6 +409,13 @@ class VoiceBridgeController:
     def _on_dictation_state(self, state: str, message: str) -> None:
         self.overlay.set_state(state, message)
         self.window.set_dictation_state(state, message)
+
+    def _on_live_preview(self, text: str) -> None:
+        if not text:
+            return
+        self.window.set_live_preview_text(text)
+        snippet = text[-80:] if len(text) > 80 else text
+        self.overlay.setToolTip(f"… {snippet}")
 
     def _on_dictation_done(
         self,
@@ -596,6 +628,9 @@ class VoiceBridgeController:
 
     def quit_app(self) -> None:
         self._gpu_prewarm_timer.stop()
+        if self._preview_worker is not None:
+            self._preview_worker.stop()
+            self._preview_worker = None
         self.hotkey.stop()
         if self.mic_tester.is_running:
             self.mic_tester.stop()
