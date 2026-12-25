@@ -199,10 +199,10 @@ class MainWindow(QMainWindow):
             btn.setCheckable(True)
             btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            # Ensure generous width so Qt never clips checked text
+            # Ensure generous width so Qt never clips checked text (even with wider fonts like Rubik)
             btn.ensurePolished()
             fm = btn.fontMetrics()
-            btn.setMinimumWidth(fm.horizontalAdvance(label) + 34)
+            btn.setMinimumWidth(fm.horizontalAdvance(label) + 42)
             btn.clicked.connect(lambda _c=False, i=idx: self.stack.setCurrentIndex(i))
             self.nav_group.addButton(btn, idx)
             self.nav_buttons.append(btn)

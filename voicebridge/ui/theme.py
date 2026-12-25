@@ -166,7 +166,7 @@ def build_qss(theme: str = "dark") -> str:
     check_url = (_ASSETS_DIR / check_file).as_posix()
     return f"""
 * {{
-    font-family: "Segoe UI", system-ui, sans-serif;
+    font-family: "Rubik", "Segoe UI", system-ui, sans-serif;
     font-size: 13px;
     color: {p.text};
 }}
