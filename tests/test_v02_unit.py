@@ -376,5 +376,41 @@ class TestSoundFeedback(unittest.TestCase):
             self.assertLess(dur, 0.2)
 
 
+class TestClipboardAutoPaste(unittest.TestCase):
+    def test_copies_and_triggers_paste_when_external_window_focused(self) -> None:
+        from voicebridge import clipboard
+
+        called = []
+        with patch.object(clipboard.pyperclip, "copy") as mock_copy, patch.object(
+            clipboard, "_foreground_pid", return_value=(12345, 999999)
+        ):
+            ok = clipboard.copy_and_optionally_paste(
+                "Привет!",
+                auto_paste=True,
+                delay_ms=0,
+                _paste_fn=lambda: called.append(True),
+            )
+            self.assertTrue(ok)
+            mock_copy.assert_called_once_with("Привет!")
+            self.assertEqual(called, [True])
+
+    def test_skips_paste_when_no_text_or_disabled(self) -> None:
+        from voicebridge import clipboard
+
+        called = []
+        with patch.object(clipboard.pyperclip, "copy") as mock_copy:
+            self.assertFalse(
+                clipboard.copy_and_optionally_paste(
+                    "Привет",
+                    auto_paste=False,
+                    delay_ms=0,
+                    _paste_fn=lambda: called.append(True),
+                )
+            )
+            mock_copy.assert_called_once_with("Привет")
+            self.assertEqual(called, [])
+            self.assertFalse(clipboard.copy_and_optionally_paste("", auto_paste=True, delay_ms=0))
+
+
 if __name__ == "__main__":
     unittest.main()

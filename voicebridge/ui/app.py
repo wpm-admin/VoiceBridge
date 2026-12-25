@@ -81,7 +81,7 @@ class _Bridge(QObject):
     mic_test_level = Signal(float)
     server_status = Signal(object)  # ServerStatus
     dictation_state = Signal(str, str)  # state, message
-    dictation_done = Signal(object)  # HistoryEntry
+    dictation_done = Signal(object, bool)  # HistoryEntry, auto_pasted
     files_log = Signal(str)
     files_progress = Signal(int, bool)
     history_changed = Signal()
@@ -331,12 +331,12 @@ class VoiceBridgeController:
                     rules,
                     on_stage=lambda stage: self.bridge.dictation_state.emit(stage, ""),
                 )
-                copy_and_optionally_paste(
+                pasted = copy_and_optionally_paste(
                     res.entry.final_text,
                     auto_paste=self.settings.auto_paste,
                     delay_ms=self.settings.paste_delay_ms,
                 )
-                self.bridge.dictation_done.emit(res.entry)
+                self.bridge.dictation_done.emit(res.entry, pasted)
             except Exception as exc:
                 self.bridge.dictation_state.emit("error", f"Ошибка: {exc}")
             finally:
@@ -353,11 +353,16 @@ class VoiceBridgeController:
         self.overlay.set_state(state, message)
         self.window.set_dictation_state(state, message)
 
-    def _on_dictation_done(self, entry: HistoryEntry) -> None:
+    def _on_dictation_done(self, entry: HistoryEntry, pasted: bool = False) -> None:
         self._last_text = entry.final_text
         self.window.set_last_result(entry)
         self.overlay.set_state("done", entry.final_text[:120])
-        self.window.set_dictation_state("idle", "Готово (в буфере обмена).")
+        msg = (
+            "Готово (вставлено в активное окно)."
+            if pasted
+            else "Готово (в буфере — выберите окно и нажмите Ctrl+V)."
+        )
+        self.window.set_dictation_state("idle", msg)
         self.bridge.history_changed.emit()
 
     def update_mode(self, mode: ModeConfig) -> None:
@@ -443,7 +448,7 @@ class VoiceBridgeController:
                 res = self.pipeline.rerun_text(entry, preset, rules, save_as_new=False)
                 self._last_text = res.entry.final_text
                 self.bridge.history_changed.emit()
-                self.bridge.dictation_done.emit(res.entry)
+                self.bridge.dictation_done.emit(res.entry, False)
             except Exception as exc:
                 self.bridge.dictation_state.emit("error", f"Ошибка перевода: {exc}")
 
