@@ -690,6 +690,8 @@ class MainWindow(QMainWindow):
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         inner = QWidget()
+        inner.setObjectName("PageBody")
+        scroll.viewport().setObjectName("PageBody")
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(24, 22, 24, 22)
         lay.setSpacing(14)

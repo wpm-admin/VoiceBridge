@@ -175,7 +175,7 @@ QMainWindow, QDialog {{
     background-color: {p.canvas};
 }}
 
-QWidget#PageBody {{
+QWidget#PageBody, QStackedWidget > QWidget, QScrollArea > QWidget > QWidget {{
     background-color: {p.canvas};
 }}
 
