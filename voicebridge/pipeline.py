@@ -1,20 +1,46 @@
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .config import DictionaryRule, ModeConfig, Preset
+from .config import DATA_DIR, DictionaryRule, ModeConfig, Preset
 from .dictionary import apply_dictionary
 from .llm_server import LLMServerManager
 from .storage import HistoryEntry, HistoryStore
 from .text_processor import LocalLlamaProcessor, TextProcessor
 
 
+def _append_timing_log(
+    *,
+    asr_ms: int,
+    mt_ms: int,
+    audio_sec: float,
+    asr_model: str,
+    llm_model: str,
+) -> None:
+    """Append metadata-only latency timings (no dictation text) to data/voicebridge.log."""
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        log_path = DATA_DIR / "voicebridge.log"
+        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        line = (
+            f"{ts} | audio={audio_sec:.2f}s | asr={asr_ms}ms ({asr_model}) | "
+            f"mt={mt_ms}ms ({llm_model or 'none'})\n"
+        )
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(line)
+    except OSError:
+        pass
+
+
 @dataclass
 class PipelineResult:
     entry: HistoryEntry
     dict_hits: int
+    asr_ms: int = 0
+    mt_ms: int = 0
 
 
 class DictationPipeline:
@@ -44,7 +70,9 @@ class DictationPipeline:
         """Primary v0.2 flow driven by (source_lang, translate_enabled, target_lang, cleanup_enabled)."""
         if on_stage:
             on_stage("transcribing")
+        t_asr = time.perf_counter()
         asr_res = self.asr.transcribe_wav(wav_path, language=mode.source_lang)
+        asr_ms = int(round((time.perf_counter() - t_asr) * 1000))
         raw_text = asr_res.text.strip()
         if not raw_text:
             raise ValueError("Речь не распознана (пустая запись)")
@@ -55,8 +83,18 @@ class DictationPipeline:
 
         if on_stage and mode.translate_enabled:
             on_stage("translating")
+        t_mt = time.perf_counter()
         final_text, llm_model = self.processor.process(dict_text, mode, rules)
+        mt_ms = int(round((time.perf_counter() - t_mt) * 1000))
         final_text = final_text.strip() or dict_text
+
+        _append_timing_log(
+            asr_ms=asr_ms,
+            mt_ms=mt_ms,
+            audio_sec=asr_res.duration_sec,
+            asr_model=asr_res.model_name,
+            llm_model=llm_model,
+        )
 
         preset_like = mode.to_preset()
         entry = self.history.add(
@@ -71,7 +109,7 @@ class DictationPipeline:
             llm_model=llm_model,
             duration_sec=asr_res.duration_sec,
         )
-        return PipelineResult(entry=entry, dict_hits=hits)
+        return PipelineResult(entry=entry, dict_hits=hits, asr_ms=asr_ms, mt_ms=mt_ms)
 
     def process_wav(
         self,

@@ -27,7 +27,8 @@ class SherpaOnnxProvider:
     ) -> None:
         self.parakeet_dir = Path(parakeet_dir) if parakeet_dir else None
         self.whisper_dir = Path(whisper_dir) if whisper_dir else None
-        self.num_threads = num_threads or max(1, min(4, (os.cpu_count() or 2) // 2))
+        # Use up to half the logical cores (capped at 12) for fast offline decoding without freezing UI.
+        self.num_threads = num_threads or max(2, min(12, (os.cpu_count() or 4) // 2))
         self.name = "sherpa-onnx (CPU)"
         self._lock = threading.Lock()
         self._parakeet = None
