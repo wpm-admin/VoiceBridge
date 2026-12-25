@@ -44,6 +44,12 @@ powershell -ExecutionPolicy Bypass -File .\scripts\download_model.ps1
 - `VOICEBRIDGE_MODELS_DIR` — папка моделей (`ONNX` / `GGUF`);
 - `VOICEBRIDGE_TMP_DIR` — папка временных WAV.
 
+### Требования к CPU и настройка потоков
+
+- Для комфортной скорости распознавания на CPU **желательно 4+ логических потока** (на 2-поточных системах безопасно ограничивается реальным числом потоков).
+- По умолчанию число потоков `sherpa-onnx` **определяется автоматически** из системы (`auto_asr_threads()` в `voicebridge/asr/sherpa.py`: половина логических потоков, минимум `4`, не больше общего числа потоков ПК).
+- Ручное переопределение: параметр `"asr_threads"` в `data/settings.json` (`0` = авто) или `llm_threads` для переводчика.
+
 Для разработчиков доступен [mise.toml](mise.toml) (`mise run setup`, `mise run test`, `mise run run`, `mise run check`). Обычным пользователям `mise` не требуется.
 
 ## Размер на диске

@@ -294,6 +294,15 @@ class TestASRAdaptersAndRouter(unittest.TestCase):
             self.assertEqual(prov.select_engine_kind("ja"), "whisper")
             self.assertEqual(prov.select_engine_kind("zh"), "whisper")
 
+    def test_auto_asr_threads_scales_with_system_cpu(self) -> None:
+        from voicebridge.asr.sherpa import auto_asr_threads
+
+        self.assertEqual(auto_asr_threads(2), 2)
+        self.assertEqual(auto_asr_threads(4), 4)
+        self.assertEqual(auto_asr_threads(8), 4)
+        self.assertEqual(auto_asr_threads(16), 8)
+        self.assertEqual(auto_asr_threads(28), 14)
+
     def test_whisper_cpp_command_and_json_parser(self) -> None:
         from voicebridge.asr.whisper_cpp import WhisperCppProvider, parse_whisper_json
 

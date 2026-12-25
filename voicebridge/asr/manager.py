@@ -92,6 +92,7 @@ class ASRManager:
             return SherpaOnnxProvider(
                 parakeet_dir=Path(s.sherpa_parakeet_dir) if s.sherpa_parakeet_dir else None,
                 whisper_dir=Path(s.sherpa_whisper_dir) if s.sherpa_whisper_dir else None,
+                num_threads=s.asr_threads if s.asr_threads > 0 else None,
             )
         if provider_id == "whisper_cpp":
             backend = "cpu" if s.asr_device == "cpu" else "vulkan"

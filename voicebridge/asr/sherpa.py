@@ -8,6 +8,13 @@ from pathlib import Path
 from .base import ASRResult
 
 
+def auto_asr_threads(cpu_count: int | None = None) -> int:
+    """Pick safe ASR thread count from the host CPU (min 4 when available, never exceeds cores)."""
+    total = int(cpu_count if cpu_count is not None else (os.cpu_count() or 4))
+    total = max(1, total)
+    return min(total, max(4, total // 2))
+
+
 class SherpaOnnxProvider:
     """Unified CPU-first adapter for k2-fsa/sherpa-onnx (~14-22 MB wheel).
 
@@ -27,8 +34,8 @@ class SherpaOnnxProvider:
     ) -> None:
         self.parakeet_dir = Path(parakeet_dir) if parakeet_dir else None
         self.whisper_dir = Path(whisper_dir) if whisper_dir else None
-        # Use up to half the logical cores (capped at 12) for fast offline decoding without freezing UI.
-        self.num_threads = num_threads or max(2, min(12, (os.cpu_count() or 4) // 2))
+        # 0/None -> auto-detect from host CPU count (min 4 when available, never exceeds cores).
+        self.num_threads = int(num_threads) if num_threads and int(num_threads) > 0 else auto_asr_threads()
         self.name = "sherpa-onnx (CPU)"
         self._lock = threading.Lock()
         self._parakeet = None
