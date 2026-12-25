@@ -104,10 +104,10 @@ _STOP_CHIME: bytes | None = None
 def _get_start_chime() -> bytes:
     global _START_CHIME
     if _START_CHIME is None:
-        # Warm ascending C5 -> E5 marimba chime (185 ms total)
+        # Single soft warm chime (C5, 105 ms, no trill or harsh sweep)
         _START_CHIME = build_soft_marimba_wav(
-            ((523.25, 0, 95), (659.25, 55, 130)),
-            volume=0.26,
+            ((523.25, 0, 105),),
+            volume=0.25,
         )
     return _START_CHIME
 
@@ -115,10 +115,10 @@ def _get_start_chime() -> bytes:
 def _get_stop_chime() -> bytes:
     global _STOP_CHIME
     if _STOP_CHIME is None:
-        # Gentle descending E5 -> C5 confirmation chime (165 ms total)
+        # Single slightly lower soft confirmation chime (G4, 95 ms)
         _STOP_CHIME = build_soft_marimba_wav(
-            ((659.25, 0, 80), (523.25, 45, 120)),
-            volume=0.22,
+            ((392.0, 0, 95),),
+            volume=0.21,
         )
     return _STOP_CHIME
 

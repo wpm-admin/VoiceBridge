@@ -444,8 +444,8 @@ class TestSoundFxRegression(unittest.TestCase):
                 self.assertEqual(wf.getnchannels(), 1)
                 self.assertEqual(wf.getsampwidth(), 2)
                 dur = wf.getnframes() / float(wf.getframerate())
-                self.assertGreater(dur, 0.1)
-                self.assertLess(dur, 0.3)
+                self.assertGreater(dur, 0.08)
+                self.assertLess(dur, 0.2)
 
 
 if __name__ == "__main__":
