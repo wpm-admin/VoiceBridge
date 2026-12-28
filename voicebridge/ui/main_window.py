@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
 from .. import APP_NAME, __version__
 from ..asr import asr_model_statuses, describe_asr_route
 from ..audio import list_input_devices, resolve_input_device
+from ..hotkey import HotkeyCaptureSession
 from ..config import (
     SUPPORTED_LANGUAGES,
     AppSettings,
@@ -86,7 +87,11 @@ class MainWindow(QMainWindow):
     copy_text_requested = Signal(str)
     mic_test_toggled = Signal(str)  # preferred mic name (empty = system default)
     mic_refresh_requested = Signal()
+    hotkey_capture_toggled = Signal(bool)  # True while recording a new hotkey
     minimized_to_tray = Signal()
+    _hk_capture_preview = Signal(str)
+    _hk_capture_done = Signal(str)
+    _hk_capture_cancel = Signal()
 
     def __init__(
         self,
@@ -112,6 +117,11 @@ class MainWindow(QMainWindow):
         self._last_mic_color_role: str = "muted"
         self._srv_expanded: bool = False
         self._no_wheel_filter = _IgnoreWheelFilter(self)
+        self._hotkey_capture: HotkeyCaptureSession | None = None
+        self._hotkey_before_capture: str = ""
+        self._hk_capture_preview.connect(self._on_hotkey_capture_preview)
+        self._hk_capture_done.connect(self._on_hotkey_capture_done)
+        self._hk_capture_cancel.connect(self._on_hotkey_capture_cancel)
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -141,6 +151,8 @@ class MainWindow(QMainWindow):
         self._allow_close = True
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        if self._hotkey_capture is not None:
+            self._cancel_hotkey_capture()
         if self._allow_close:
             event.accept()
             return
@@ -848,6 +860,15 @@ class MainWindow(QMainWindow):
         self.st_theme.addItem("Светлая (Warm Paper + Tangerine)", "light")
         self.st_hotkey = QLineEdit()
         self.st_hotkey.setPlaceholderText("<alt>+<win>")
+        self.btn_hotkey_capture = QPushButton("Записать клавиши")
+        self.btn_hotkey_capture.setCheckable(True)
+        self.btn_hotkey_capture.setToolTip(
+            "Нажмите и сразу зажмите нужное сочетание на клавиатуре (Esc — отмена)"
+        )
+        self.btn_hotkey_capture.clicked.connect(self._on_hotkey_capture_clicked)
+        hotkey_row = QHBoxLayout()
+        hotkey_row.addWidget(self.st_hotkey, 1)
+        hotkey_row.addWidget(self.btn_hotkey_capture)
         self.st_mic = QComboBox()
         mic_row = QHBoxLayout()
         mic_row.addWidget(self.st_mic, 1)
@@ -876,7 +897,7 @@ class MainWindow(QMainWindow):
         self.st_show_overlay = QCheckBox("Показывать плавающий HUD-оверлей")
         self.st_start_min = QCheckBox("Запускать свёрнутым в трей")
         uf.addRow("Тема интерфейса:", self.st_theme)
-        uf.addRow("Глобальный хоткей (Toggle):", self.st_hotkey)
+        uf.addRow("Глобальный хоткей (Toggle):", hotkey_row)
         uf.addRow("Микрофон:", mic_row)
         uf.addRow("Уровень сигнала:", self.mic_level_bar)
         uf.addRow("", self.mic_test_lbl)
@@ -1553,6 +1574,56 @@ class MainWindow(QMainWindow):
         if not self.btn_mic_test.isChecked():
             self.mic_test_lbl.setText(resolved.message)
 
+    def _on_hotkey_capture_clicked(self) -> None:
+        if not self.btn_hotkey_capture.isChecked():
+            self._cancel_hotkey_capture()
+            return
+        self._hotkey_before_capture = self.st_hotkey.text()
+        self.btn_hotkey_capture.setText("Нажмите клавиши… (Esc)")
+        self.st_hotkey.setReadOnly(True)
+        self.st_hotkey.setText("Жду нажатие сочетания…")
+        self.hotkey_capture_toggled.emit(True)
+        sess = HotkeyCaptureSession(
+            on_captured=self._hk_capture_done.emit,
+            on_cancelled=self._hk_capture_cancel.emit,
+            on_preview=self._hk_capture_preview.emit,
+        )
+        self._hotkey_capture = sess
+        try:
+            sess.start()
+        except Exception:
+            self._cancel_hotkey_capture()
+
+    def _finish_hotkey_capture_ui(self) -> None:
+        sess = self._hotkey_capture
+        self._hotkey_capture = None
+        if sess is not None:
+            sess.stop()
+        self.st_hotkey.setReadOnly(False)
+        self.btn_hotkey_capture.blockSignals(True)
+        self.btn_hotkey_capture.setChecked(False)
+        self.btn_hotkey_capture.setText("Записать клавиши")
+        self.btn_hotkey_capture.blockSignals(False)
+        self.hotkey_capture_toggled.emit(False)
+
+    def _cancel_hotkey_capture(self) -> None:
+        was_active = self._hotkey_capture is not None or self.st_hotkey.isReadOnly()
+        self._finish_hotkey_capture_ui()
+        if was_active:
+            self.st_hotkey.setText(self._hotkey_before_capture)
+
+    def _on_hotkey_capture_preview(self, text: str) -> None:
+        if self._hotkey_capture is None:
+            return
+        self.st_hotkey.setText(text or "Жду нажатие сочетания…")
+
+    def _on_hotkey_capture_done(self, combo: str) -> None:
+        self._finish_hotkey_capture_ui()
+        self.st_hotkey.setText(combo)
+
+    def _on_hotkey_capture_cancel(self) -> None:
+        self._cancel_hotkey_capture()
+
     def _on_mic_refresh_clicked(self) -> None:
         data = self.st_mic.currentData() or ("", None)
         pref_name, pref_idx = data
@@ -1565,6 +1636,8 @@ class MainWindow(QMainWindow):
         self.mic_test_toggled.emit(pref_name)
 
     def _save_settings(self) -> None:
+        if self._hotkey_capture is not None:
+            self._cancel_hotkey_capture()
         mic_data = self.st_mic.currentData() or ("", None)
         mic_name, mic_idx = str(mic_data[0] or ""), mic_data[1]
         s = AppSettings(

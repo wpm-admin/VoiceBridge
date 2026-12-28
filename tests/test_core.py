@@ -152,6 +152,35 @@ class TestHotkeyParser(unittest.TestCase):
         captured["on_press"](_FakeKey.shift_l)
         self.assertEqual(events, ["trigger"])
 
+    def test_hotkey_capture_state_handles_chords_combos_and_cancel(self) -> None:
+        from voicebridge.hotkey import HotkeyCaptureState, format_hotkey_combo
+
+        self.assertEqual(format_hotkey_combo({"win", "ctrl"}), "<ctrl>+<win>")
+        self.assertEqual(format_hotkey_combo({"alt", "ctrl"}, "v"), "<ctrl>+<alt>+v")
+
+        # 1. Modifier-only chord (<ctrl>+<win>) completes on first release and calls mask key
+        masked: list[bool] = []
+        st = HotkeyCaptureState(mask_key_fn=lambda: masked.append(True))
+        self.assertEqual(st.handle_press("ctrl", None), ("update", "<ctrl>+…"))
+        self.assertEqual(st.handle_press("win", None), ("update", "<ctrl>+<win>+…"))
+        self.assertEqual(masked, [True])
+        self.assertEqual(st.handle_release("win"), ("complete", "<ctrl>+<win>"))
+
+        # 2. Regular combo (<ctrl>+<alt>+v) completes immediately on regular key press
+        st2 = HotkeyCaptureState()
+        st2.handle_press("alt", None)
+        st2.handle_press("ctrl", None)
+        self.assertEqual(st2.handle_press(None, "v"), ("complete", "<ctrl>+<alt>+v"))
+
+        # 3. Single letter without modifier is rejected; standalone F9 is allowed
+        st3 = HotkeyCaptureState()
+        self.assertEqual(st3.handle_press(None, "a"), ("need_mod", "a"))
+        self.assertEqual(st3.handle_press(None, "<f9>"), ("complete", "<f9>"))
+
+        # 4. Esc without modifiers cancels cleanly
+        st4 = HotkeyCaptureState()
+        self.assertEqual(st4.handle_press(None, "esc"), ("cancel", ""))
+
 
 class TestMicResolution(unittest.TestCase):
     def test_matches_by_name_after_index_shift(self) -> None:

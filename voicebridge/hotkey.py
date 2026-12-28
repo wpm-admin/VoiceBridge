@@ -90,6 +90,189 @@ def send_menu_mask_key() -> bool:
         return False
 
 
+_MOD_ORDER: tuple[str, ...] = ("ctrl", "alt", "shift", "win")
+
+_SPECIAL_KEY_NAMES: tuple[str, ...] = (
+    "space",
+    "tab",
+    "enter",
+    "backspace",
+    "insert",
+    "delete",
+    "home",
+    "end",
+    "page_up",
+    "page_down",
+    "up",
+    "down",
+    "left",
+    "right",
+    "pause",
+    "print_screen",
+    "caps_lock",
+    *(f"f{i}" for i in range(1, 13)),
+)
+
+_SAFE_SINGLE_TOKENS: frozenset[str] = frozenset(
+    {*(f"<f{i}>" for i in range(1, 13)), "<pause>", "<insert>", "<print_screen>"}
+)
+
+
+def format_hotkey_combo(modifiers: set[str] | frozenset[str], regular_token: str | None = None) -> str:
+    """Format canonical hotkey string like '<ctrl>+<win>' or '<ctrl>+<alt>+v'."""
+    parts = [f"<{m}>" for m in _MOD_ORDER if m in modifiers]
+    if regular_token:
+        parts.append(regular_token)
+    return "+".join(parts)
+
+
+def _key_to_regular_token(key, keyboard) -> str | None:
+    """Map a non-modifier pynput key to a layout-independent hotkey token (or 'esc')."""
+    if key == getattr(keyboard.Key, "esc", None):
+        return "esc"
+    for name in _SPECIAL_KEY_NAMES:
+        if key == getattr(keyboard.Key, name, None):
+            return f"<{name}>"
+    vk = getattr(key, "vk", None)
+    if isinstance(vk, int):
+        if vk == VK_MENU_MASK:
+            return None
+        if 0x41 <= vk <= 0x5A:
+            return chr(vk).lower()
+        if 0x30 <= vk <= 0x39:
+            return chr(vk)
+        if 0x70 <= vk <= 0x7B:
+            return f"<f{vk - 0x6F}>"
+    ch = getattr(key, "char", None)
+    if isinstance(ch, str) and len(ch) == 1 and ch.isascii() and ch.isprintable() and not ch.isspace():
+        return ch.lower()
+    return None
+
+
+class HotkeyCaptureState:
+    """Pure state machine for one-shot interactive hotkey recording.
+
+    - `Esc` (without modifiers) cancels capture.
+    - Regular key + 1+ modifiers (or standalone F1..F12/Pause/Insert) completes immediately.
+    - 2+ modifiers pressed together (e.g. Ctrl+Win, Alt+Win) complete on first key release.
+    """
+
+    def __init__(self, *, mask_key_fn: Callable[[], object] | None = None) -> None:
+        self._mask_key_fn = mask_key_fn
+        self.pressed_mods: set[str] = set()
+        self.peak_mods: set[str] = set()
+        self.finished: bool = False
+        self._masked: bool = False
+
+    def handle_press(self, mod: str | None, regular_token: str | None) -> tuple[str, str]:
+        if self.finished:
+            return ("ignore", "")
+        if mod is not None:
+            self.pressed_mods.add(mod)
+            self.peak_mods.add(mod)
+            if (
+                not self._masked
+                and len(self.peak_mods) >= 2
+                and chord_needs_menu_mask(frozenset(self.peak_mods))
+            ):
+                self._masked = True
+                if self._mask_key_fn is not None:
+                    try:
+                        self._mask_key_fn()
+                    except Exception:
+                        pass
+            return ("update", format_hotkey_combo(self.pressed_mods) + "+…")
+
+        if regular_token is None:
+            return ("ignore", "")
+        if regular_token == "esc" and not self.pressed_mods:
+            self.finished = True
+            return ("cancel", "")
+        if not self.pressed_mods and regular_token not in _SAFE_SINGLE_TOKENS:
+            return ("need_mod", regular_token)
+
+        self.finished = True
+        return ("complete", format_hotkey_combo(self.pressed_mods, regular_token))
+
+    def handle_release(self, mod: str | None) -> tuple[str, str]:
+        if self.finished or mod is None:
+            return ("ignore", "")
+        self.pressed_mods.discard(mod)
+        if len(self.peak_mods) >= 2:
+            self.finished = True
+            return ("complete", format_hotkey_combo(self.peak_mods))
+        if not self.pressed_mods:
+            self.peak_mods.clear()
+            return ("update", "")
+        return ("update", format_hotkey_combo(self.pressed_mods) + "+…")
+
+
+class HotkeyCaptureSession:
+    """One-shot global key listener to record a hotkey interactively from Settings."""
+
+    def __init__(
+        self,
+        *,
+        on_captured: Callable[[str], None],
+        on_cancelled: Callable[[], None],
+        on_preview: Callable[[str], None] | None = None,
+    ) -> None:
+        self._on_captured = on_captured
+        self._on_cancelled = on_cancelled
+        self._on_preview = on_preview
+        self._lock = threading.Lock()
+        self._listener = None
+        self._state = HotkeyCaptureState(mask_key_fn=send_menu_mask_key)
+
+    def start(self) -> None:
+        from pynput import keyboard
+
+        self.stop()
+        state = HotkeyCaptureState(mask_key_fn=send_menu_mask_key)
+        self._state = state
+
+        def on_press(key):
+            mod = _key_to_modifier(key, keyboard)
+            tok = None if mod is not None else _key_to_regular_token(key, keyboard)
+            action, value = state.handle_press(mod, tok)
+            if action == "update" and self._on_preview:
+                self._on_preview(value)
+            elif action == "need_mod" and self._on_preview:
+                self._on_preview("Добавьте Ctrl/Alt/Win/Shift или нажмите F1–F12")
+            elif action == "cancel":
+                self._on_cancelled()
+                return False
+            elif action == "complete":
+                self._on_captured(value)
+                return False
+            return None
+
+        def on_release(key):
+            mod = _key_to_modifier(key, keyboard)
+            action, value = state.handle_release(mod)
+            if action == "update" and self._on_preview:
+                self._on_preview(value)
+            elif action == "complete":
+                self._on_captured(value)
+                return False
+            return None
+
+        with self._lock:
+            listener = keyboard.Listener(on_press=on_press, on_release=on_release)
+            listener.daemon = True
+            listener.start()
+            self._listener = listener
+
+    def stop(self) -> None:
+        with self._lock:
+            if self._listener is not None:
+                try:
+                    self._listener.stop()
+                except Exception:
+                    pass
+                self._listener = None
+
+
 class GlobalHotkeyManager:
     """Manages a global toggle hotkey.
 
