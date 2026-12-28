@@ -57,6 +57,8 @@ class ModeConfig:
     translate_enabled: bool = False
     target_lang: str = "en"  # used only when translate_enabled is True
     cleanup_enabled: bool = True
+    cleanup_level: str = "standard"  # "soft" | "standard" | "aggressive"
+    cleanup_custom_words: str = ""
     style_prompt: str = ""
     temperature: float = 0.15
     use_dictionary: bool = True
@@ -158,6 +160,8 @@ class AppSettings:
     translate_enabled: bool = False
     target_lang: str = "en"
     cleanup_enabled: bool = True
+    cleanup_level: str = "standard"  # "soft" | "standard" | "aggressive"
+    cleanup_custom_words: str = ""
 
     # Dictation UX
     theme: str = "dark"  # "dark" | "light"
@@ -183,6 +187,8 @@ class AppSettings:
             translate_enabled=bool(self.translate_enabled),
             target_lang=self.target_lang or "en",
             cleanup_enabled=bool(self.cleanup_enabled),
+            cleanup_level=(self.cleanup_level or "standard"),
+            cleanup_custom_words=(self.cleanup_custom_words or ""),
         )
 
     def extra_known_models(self) -> list[str]:

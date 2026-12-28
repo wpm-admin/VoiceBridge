@@ -45,6 +45,55 @@ class TestTextCleanup(unittest.TestCase):
 
         self.assertEqual(clean_fillers("Это это тест тест."), "Это тест.")
         self.assertEqual(clean_fillers("We we need to deploy."), "We need to deploy.")
+        # Comma/ellipsis stutter emitted by GigaAM v4
+        self.assertEqual(
+            clean_fillers("Организовать, организовать работу."),
+            "Организовать работу.",
+        )
+
+    def test_preserves_units_german_abbreviations_cli_and_legitimate_repeats(self) -> None:
+        from voicebridge.text_cleanup import clean_fillers
+
+        # Never strip German pronoun "er" or uppercase acronym "ER"
+        self.assertEqual(clean_fillers("Heute geht er nach Hause.", language="de"), "Heute geht er nach Hause.")
+        self.assertEqual(clean_fillers("Проверь ER-диаграмму и ER модель.", language="ru"), "Проверь ER-диаграмму и ER модель.")
+        # Never strip units after digits
+        self.assertEqual(clean_fillers("Размер 10 mm, батарея 5 Ah, зазор 100 um."), "Размер 10 mm, батарея 5 Ah, зазор 100 um.")
+        # Never mangle legitimate repeats or short real responses
+        self.assertEqual(clean_fillers("I know that that had had effect.", language="en"), "I know that that had had effect.")
+        self.assertEqual(clean_fillers("Чуть чуть подожди, очень очень важно.", language="ru"), "Чуть чуть подожди, очень очень важно.")
+        self.assertEqual(clean_fillers("Ага", language="ru"), "Ага")
+        self.assertEqual(clean_fillers("Нет, ну ты посмотри.", language="ru"), "Нет, ну ты посмотри.")
+        # Never return empty when input was non-empty
+        self.assertEqual(clean_fillers("Ээ хм", language="ru"), "Ээ хм")
+        # Preserve lowercase after abbreviations & CLI commands
+        self.assertEqual(clean_fillers("Сделай быстро, т.е. без задержки.", language="ru"), "Сделай быстро, т.е. без задержки.")
+        self.assertEqual(clean_fillers("git status && npm run build", language="en"), "git status && npm run build")
+
+    def test_cleanup_levels_and_custom_fillers(self) -> None:
+        from voicebridge.text_cleanup import clean_fillers
+
+        phrase = "Ээ, в общем, организовать, организовать работу, короче."
+        # soft: only vocal hesitation, keeps stutter & discourse words
+        self.assertEqual(
+            clean_fillers(phrase, language="ru", level="soft"),
+            "В общем, организовать, организовать работу, короче.",
+        )
+        # standard: vocal hesitation + comma stutter, keeps "в общем"/"короче"
+        self.assertEqual(
+            clean_fillers(phrase, language="ru", level="standard"),
+            "В общем, организовать работу, короче.",
+        )
+        # aggressive: removes discourse fillers too
+        self.assertEqual(
+            clean_fillers(phrase, language="ru", level="aggressive"),
+            "Организовать работу.",
+        )
+        # custom filler list works on any level
+        self.assertEqual(
+            clean_fillers("Слушай, ну типа сделай деплой.", language="ru", level="standard", custom_fillers="ну типа, слушай"),
+            "Сделай деплой.",
+        )
 
 
 class TestNetGuard(unittest.TestCase):

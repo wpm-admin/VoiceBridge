@@ -432,7 +432,16 @@ class LLMServerManager:
         rules: list[DictionaryRule],
     ) -> str:
         """Run cleanup/translation via the active LLM server (safe for MT-only models)."""
-        clean_input = clean_fillers(text) if preset.use_llm else text.strip()
+        clean_input = (
+            clean_fillers(
+                text,
+                language=preset.source_lang,
+                level=getattr(self.settings, "cleanup_level", "standard"),
+                custom_fillers=getattr(self.settings, "cleanup_custom_words", ""),
+            )
+            if preset.use_llm
+            else text.strip()
+        )
         if not clean_input:
             return ""
         if not preset.use_llm:

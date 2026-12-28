@@ -112,6 +112,17 @@ class TextProcessor(Protocol):
         ...
 
 
+def _clean_for_mode(text: str, mode: ModeConfig) -> str:
+    if not mode.cleanup_enabled:
+        return text.strip()
+    return clean_fillers(
+        text,
+        language=mode.source_lang,
+        level=mode.cleanup_level,
+        custom_fillers=mode.cleanup_custom_words,
+    )
+
+
 class RegexCleanupProcessor:
     """Instant (0 ms), offline regex filler & stutter cleaner."""
 
@@ -121,8 +132,7 @@ class RegexCleanupProcessor:
         mode: ModeConfig,
         rules: list[DictionaryRule],
     ) -> tuple[str, str]:
-        out = clean_fillers(text) if mode.cleanup_enabled else text.strip()
-        return out, ""
+        return _clean_for_mode(text, mode), ""
 
 
 class LocalLlamaProcessor:
@@ -142,7 +152,7 @@ class LocalLlamaProcessor:
         mode: ModeConfig,
         rules: list[DictionaryRule],
     ) -> tuple[str, str]:
-        working = clean_fillers(text) if mode.cleanup_enabled else text.strip()
+        working = _clean_for_mode(text, mode)
         if not working:
             return "", ""
 
@@ -216,7 +226,7 @@ class OpenAICompatProcessor:
         rules: list[DictionaryRule],
     ) -> tuple[str, str]:
         assert_url_allowed(self.base_url, local_only=self.local_only)
-        working = clean_fillers(text) if mode.cleanup_enabled else text.strip()
+        working = _clean_for_mode(text, mode)
         if not working or (not mode.translate_enabled and not mode.cleanup_enabled):
             return working, ""
 

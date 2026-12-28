@@ -54,6 +54,7 @@ from ..dictionary import apply_dictionary, export_dictionary_json, import_dictio
 from ..hotkey import HotkeyCaptureSession
 from ..llm_server import ServerStatus
 from ..storage import HistoryEntry
+from ..text_cleanup import clean_fillers
 from ..text_processor import detect_model_kind
 from .icons import make_icon
 from .theme import apply_windows_titlebar_theme, get_palette
@@ -1363,6 +1364,38 @@ class MainWindow(QMainWindow):
         uf.addRow("", self.st_start_min)
         lay.addWidget(ux_card)
 
+        # Group 1.5: Speech cleanup (0 ms regex)
+        lbl_cl = QLabel("Очистка речи (0 мс regex)")
+        lbl_cl.setObjectName("SubLabel")
+        lay.addWidget(lbl_cl)
+
+        cl_card = QFrame()
+        cl_card.setObjectName("Card")
+        cf = QFormLayout(cl_card)
+        cf.setContentsMargins(18, 14, 18, 14)
+        cf.setSpacing(10)
+
+        self.st_cleanup_level = QComboBox()
+        self.st_cleanup_level.addItem("Мягкая (только звуки ээ / эм / uh / um)", "soft")
+        self.st_cleanup_level.addItem("Стандартная (+ запинки и повторы, рекомендуется)", "standard")
+        self.st_cleanup_level.addItem("Сильная (+ слова-паразиты: в общем, короче, типа…)", "aggressive")
+        self.st_cleanup_custom = QLineEdit()
+        self.st_cleanup_custom.setPlaceholderText("Свои слова-паразиты через запятую (опционально): ну вот, как бы")
+        self.cleanup_test_in = QLineEdit()
+        self.cleanup_test_in.setPlaceholderText("Проверка: Ээ, организовать, организовать работу на 10 mm, т.е. быстро")
+        self.cleanup_test_out = QLabel("—")
+        self.cleanup_test_out.setWordWrap(True)
+        self.cleanup_test_out.setObjectName("SecondaryText")
+        self.st_cleanup_level.currentIndexChanged.connect(self._update_cleanup_preview)
+        self.st_cleanup_custom.textChanged.connect(self._update_cleanup_preview)
+        self.cleanup_test_in.textChanged.connect(self._update_cleanup_preview)
+
+        cf.addRow("Уровень очистки:", self.st_cleanup_level)
+        cf.addRow("Свои паразиты:", self.st_cleanup_custom)
+        cf.addRow("Проверить фразу:", self.cleanup_test_in)
+        cf.addRow("Результат:", self.cleanup_test_out)
+        lay.addWidget(cl_card)
+
         # Group 2: ASR & Models
         lbl_asr = QLabel("Распознавание речи (ASR)")
         lbl_asr.setObjectName("SubLabel")
@@ -1524,6 +1557,7 @@ class MainWindow(QMainWindow):
             self.st_gigaam_model,
             self.st_theme,
             self.st_nav_layout,
+            self.st_cleanup_level,
             self.st_mic,
             self.st_paste_delay,
         ):
@@ -1850,6 +1884,8 @@ class MainWindow(QMainWindow):
             translate_enabled=tr,
             target_lang=str(self.mode_tgt_combo.currentData() or "en"),
             cleanup_enabled=self.mode_cleanup_chk.isChecked(),
+            cleanup_level=self._settings.cleanup_level,
+            cleanup_custom_words=self._settings.cleanup_custom_words,
         )
         self._refresh_mode_hint()
         self.mode_changed.emit(mode)
@@ -1953,6 +1989,11 @@ class MainWindow(QMainWindow):
         self.st_hotkey.setText(s.hotkey)
         self.hotkey_badge.setText(f"Хоткей: {s.hotkey}")
         self._update_record_button_text()
+        self.st_cleanup_level.setCurrentIndex(
+            max(0, self.st_cleanup_level.findData(getattr(s, "cleanup_level", "standard")))
+        )
+        self.st_cleanup_custom.setText(getattr(s, "cleanup_custom_words", ""))
+        self._update_cleanup_preview()
         self.apply_theme(s.theme)
         self.set_nav_layout(getattr(s, "nav_layout", "auto"))
         self.sync_mode(s.current_mode())
@@ -2282,6 +2323,21 @@ class MainWindow(QMainWindow):
         res, hits = apply_dictionary(text, self._rules)
         self.dict_test_out.setText(f"{res}  (замен: {hits})")
 
+    def _update_cleanup_preview(self, *_args) -> None:
+        if not hasattr(self, "cleanup_test_in"):
+            return
+        sample = self.cleanup_test_in.text()
+        if not sample.strip():
+            self.cleanup_test_out.setText("—")
+            return
+        res = clean_fillers(
+            sample,
+            language=str(self.mode_src_combo.currentData() or self._settings.source_lang or "auto"),
+            level=str(self.st_cleanup_level.currentData() or "standard"),
+            custom_fillers=self.st_cleanup_custom.text(),
+        )
+        self.cleanup_test_out.setText(res)
+
     def _browse_llm_model(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Выберите модель GGUF", "", "GGUF (*.gguf)")
         if path:
@@ -2435,6 +2491,8 @@ class MainWindow(QMainWindow):
             translate_enabled=self.mode_translate_chk.isChecked(),
             target_lang=str(self.mode_tgt_combo.currentData() or "en"),
             cleanup_enabled=self.mode_cleanup_chk.isChecked(),
+            cleanup_level=str(self.st_cleanup_level.currentData() or "standard"),
+            cleanup_custom_words=self.st_cleanup_custom.text().strip(),
             theme=str(self.st_theme.currentData() or self._theme),
             nav_layout=str(self.st_nav_layout.currentData() or self._nav_layout),
             sound_feedback=self.st_sound_feedback.isChecked(),
