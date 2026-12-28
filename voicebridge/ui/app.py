@@ -620,7 +620,7 @@ class VoiceBridgeController:
         save_dictionary(rules)
         self.window.sync_dictionary(rules)
 
-    def _rerun_history_async(self, entry_id: int, preset_id: str) -> None:
+    def _rerun_history_async(self, entry_id: int, preset_id: str, save_as_new: bool = False) -> None:
         entry = self.history.get(entry_id)
         if not entry:
             return
@@ -630,7 +630,7 @@ class VoiceBridgeController:
         def job() -> None:
             try:
                 self.bridge.dictation_state.emit("translating", "Повторный перевод записи…")
-                res = self.pipeline.rerun_text(entry, preset, rules, save_as_new=False)
+                res = self.pipeline.rerun_text(entry, preset, rules, save_as_new=bool(save_as_new))
                 self._last_text = res.entry.final_text
                 self.bridge.history_changed.emit()
                 self.bridge.dictation_done.emit(res.entry, False, 0.0)

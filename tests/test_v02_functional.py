@@ -193,6 +193,76 @@ class TestPipelineFunctional(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_rerun_text_save_as_new_preserves_original_and_ui_emits_flag(self) -> None:
+        import os
+        from voicebridge.config import Preset, default_presets
+
+        state = {"loading": False, "requests": [], "reply": "Hello world!"}
+        srv, port = _start_mock_llm_server(state)
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                store = HistoryStore(Path(td) / "history.db")
+                llm = LLMServerManager(AppSettings(llm_port=port, llm_model_path="HY-MT1.5-1.8B-Q8_0.gguf"))
+                asr = _FakeASR("Привет мир")
+                pipe = DictationPipeline(asr, llm, store, processor=LocalLlamaProcessor(llm), timing_log=False)
+
+                orig = store.add(
+                    raw_text="Привет мир",
+                    dict_text="Привет мир",
+                    final_text="Привет мир",
+                    source_lang="ru",
+                    target_lang="same",
+                    preset_id="raw_asr",
+                    preset_name="RU (как есть)",
+                    asr_model="onnx-asr gigaam-v4-e2e-rnnt (CPU)",
+                    llm_model="",
+                    duration_sec=2.5,
+                )
+                ru_to_en = Preset(
+                    id="ru_to_en",
+                    name="RU → EN",
+                    short_label="RU→EN",
+                    source_lang="ru",
+                    target_lang="en",
+                    system_prompt="",
+                    use_llm=True,
+                )
+
+                res_new = pipe.rerun_text(orig, ru_to_en, [], save_as_new=True)
+                self.assertNotEqual(res_new.entry.id, orig.id)
+                self.assertEqual(len(store.list_entries()), 2)
+                self.assertEqual(store.get(orig.id).final_text, "Привет мир")
+                self.assertEqual(res_new.entry.final_text, "Hello world!")
+
+                # Offscreen Qt History tab check
+                os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+                from PySide6.QtWidgets import QApplication
+                from voicebridge.ui.main_window import MainWindow
+
+                QApplication.instance() or QApplication([])
+                win = MainWindow(AppSettings(), default_presets(), [])
+                win.sync_history(store.list_entries())
+                self.assertEqual(win.hist_count_lbl.text(), "Записей: 2")
+                self.assertIn("gigaam-v4", win.hist_meta_lbl.text())
+
+                emitted: list[tuple] = []
+                win.history_rerun_requested.connect(lambda eid, pid, as_new: emitted.append((eid, pid, as_new)))
+                win.hist_save_as_new.setChecked(True)
+                win._rerun_selected_history()
+                self.assertEqual(len(emitted), 1)
+                self.assertTrue(emitted[0][2])
+
+                copied: list[str] = []
+                win.copy_text_requested.connect(copied.append)
+                win._on_history_double_clicked(0, 0)
+                self.assertEqual(len(copied), 1)
+
+                win.allow_real_close()
+                win.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

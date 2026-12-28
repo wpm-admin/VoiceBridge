@@ -80,7 +80,7 @@ class MainWindow(QMainWindow):
     settings_saved = Signal(object)  # AppSettings
     presets_saved = Signal(list)  # list[Preset]
     dictionary_saved = Signal(list)  # list[DictionaryRule]
-    history_rerun_requested = Signal(int, str)  # entry_id, preset_id
+    history_rerun_requested = Signal(int, str, bool)  # entry_id, preset_id, save_as_new
     history_delete_requested = Signal(list)  # list[int]
     history_clear_requested = Signal()
     files_start_requested = Signal(list, str, str, bool, bool)  # paths, preset_id, out_dir, ass, txt
@@ -509,7 +509,11 @@ class MainWindow(QMainWindow):
         hdr = QHBoxLayout()
         title = QLabel("История записей (только текст)")
         title.setObjectName("SectionTitle")
+        self.hist_count_lbl = QLabel("Записей: 0")
+        self.hist_count_lbl.setObjectName("MutedText")
         hdr.addWidget(title)
+        hdr.addSpacing(10)
+        hdr.addWidget(self.hist_count_lbl)
         hdr.addStretch(1)
         btn_del = QPushButton("Удалить выбранные")
         btn_del.clicked.connect(self._delete_selected_history)
@@ -521,7 +525,8 @@ class MainWindow(QMainWindow):
         lay.addLayout(hdr)
 
         self.hist_search = QLineEdit()
-        self.hist_search.setPlaceholderText("Поиск по сырому тексту, результату или пресету…")
+        self.hist_search.setClearButtonEnabled(True)
+        self.hist_search.setPlaceholderText("Поиск по тексту, результату, пресету или модели…")
         self.hist_search.textChanged.connect(self._filter_history_table)
         lay.addWidget(self.hist_search)
 
@@ -530,11 +535,17 @@ class MainWindow(QMainWindow):
         self.hist_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.hist_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.hist_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.hist_table.setAlternatingRowColors(True)
+        self.hist_table.setShowGrid(False)
+        self.hist_table.setWordWrap(False)
+        self.hist_table.verticalHeader().setVisible(False)
+        self.hist_table.verticalHeader().setDefaultSectionSize(34)
         self.hist_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.hist_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.hist_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.hist_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.hist_table.itemSelectionChanged.connect(self._on_history_selection)
+        self.hist_table.cellDoubleClicked.connect(self._on_history_double_clicked)
         lay.addWidget(self.hist_table, 2)
 
         detail = QFrame()
@@ -543,31 +554,71 @@ class MainWindow(QMainWindow):
         dl.setContentsMargins(14, 12, 14, 12)
         dl.setSpacing(8)
 
+        self.hist_meta_lbl = QLabel("Выберите запись в таблице (двойной клик — копировать итог).")
+        self.hist_meta_lbl.setObjectName("MutedText")
+        self.hist_meta_lbl.setWordWrap(True)
+        dl.addWidget(self.hist_meta_lbl)
+
         d_row = QHBoxLayout()
         self.hist_rerun_combo = QComboBox()
-        btn_rerun = QPushButton("Перевести заново")
-        btn_rerun.setObjectName("PrimaryBtn")
-        btn_rerun.clicked.connect(self._rerun_selected_history)
-        btn_copy_hist = QPushButton("Копировать итог")
-        btn_copy_hist.clicked.connect(
-            lambda: self.copy_text_requested.emit(self.hist_final_view.toPlainText())
+        self.hist_save_as_new = QCheckBox("Сохранить как новую запись")
+        self.hist_save_as_new.setToolTip(
+            "Если включено — при перепрогоне создаётся отдельная запись, а исходная остаётся в истории."
         )
-        d_row.addWidget(QLabel("Перепрогнать с пресетом:"))
+        self.btn_hist_rerun = QPushButton("Перевести заново")
+        self.btn_hist_rerun.setObjectName("PrimaryBtn")
+        self.btn_hist_rerun.setEnabled(False)
+        self.btn_hist_rerun.clicked.connect(self._rerun_selected_history)
+        d_row.addWidget(QLabel("Перепрогнать:"))
         d_row.addWidget(self.hist_rerun_combo)
-        d_row.addWidget(btn_rerun)
+        d_row.addWidget(self.hist_save_as_new)
         d_row.addStretch(1)
-        d_row.addWidget(btn_copy_hist)
+        d_row.addWidget(self.btn_hist_rerun)
         dl.addLayout(d_row)
 
         tx_row = QHBoxLayout()
+        tx_row.setSpacing(12)
+
+        raw_col = QVBoxLayout()
+        raw_col.setSpacing(4)
+        raw_hdr = QHBoxLayout()
+        raw_lbl = QLabel("Исходное распознавание")
+        raw_lbl.setStyleSheet("font-weight: 600;")
+        self.btn_copy_hist_raw = QPushButton("Копировать")
+        self.btn_copy_hist_raw.setEnabled(False)
+        self.btn_copy_hist_raw.clicked.connect(
+            lambda: self.copy_text_requested.emit(self.hist_raw_view.toPlainText())
+        )
+        raw_hdr.addWidget(raw_lbl)
+        raw_hdr.addStretch(1)
+        raw_hdr.addWidget(self.btn_copy_hist_raw)
+        raw_col.addLayout(raw_hdr)
         self.hist_raw_view = QPlainTextEdit()
         self.hist_raw_view.setReadOnly(True)
         self.hist_raw_view.setPlaceholderText("Распознанный текст…")
+        raw_col.addWidget(self.hist_raw_view)
+
+        final_col = QVBoxLayout()
+        final_col.setSpacing(4)
+        final_hdr = QHBoxLayout()
+        final_lbl = QLabel("Готовый текст")
+        final_lbl.setStyleSheet("font-weight: 600;")
+        self.btn_copy_hist_final = QPushButton("Копировать итог")
+        self.btn_copy_hist_final.setEnabled(False)
+        self.btn_copy_hist_final.clicked.connect(
+            lambda: self.copy_text_requested.emit(self.hist_final_view.toPlainText())
+        )
+        final_hdr.addWidget(final_lbl)
+        final_hdr.addStretch(1)
+        final_hdr.addWidget(self.btn_copy_hist_final)
+        final_col.addLayout(final_hdr)
         self.hist_final_view = QPlainTextEdit()
         self.hist_final_view.setReadOnly(True)
         self.hist_final_view.setPlaceholderText("Готовый текст…")
-        tx_row.addWidget(self.hist_raw_view)
-        tx_row.addWidget(self.hist_final_view)
+        final_col.addWidget(self.hist_final_view)
+
+        tx_row.addLayout(raw_col, 1)
+        tx_row.addLayout(final_col, 1)
         dl.addLayout(tx_row)
         lay.addWidget(detail, 1)
         return page
@@ -1356,6 +1407,7 @@ class MainWindow(QMainWindow):
         )
 
     def _filter_history_table(self, query: str) -> None:
+        prev_id = self._selected_entry_id
         q = query.strip().lower()
         filtered = [
             e
@@ -1364,8 +1416,21 @@ class MainWindow(QMainWindow):
             or q in e.raw_text.lower()
             or q in e.final_text.lower()
             or q in e.preset_name.lower()
+            or q in (e.asr_model or "").lower()
+            or q in (e.llm_model or "").lower()
         ]
+        total = len(self._history_entries)
+        if q:
+            self.hist_count_lbl.setText(f"Найдено: {len(filtered)} из {total}")
+        else:
+            self.hist_count_lbl.setText(f"Записей: {total}")
+
+        def _preview(text: str, limit: int = 110) -> str:
+            one_line = " ".join((text or "").split())
+            return (one_line[:limit] + "…") if len(one_line) > limit else one_line
+
         self.hist_table.setRowCount(len(filtered))
+        reselect_row = -1
         for row, e in enumerate(filtered):
             ts = e.created_at
             try:
@@ -1374,15 +1439,43 @@ class MainWindow(QMainWindow):
                 pass
             t_item = QTableWidgetItem(ts)
             t_item.setData(Qt.ItemDataRole.UserRole, e.id)
+            mode_item = QTableWidgetItem(e.preset_name)
+            raw_item = QTableWidgetItem(_preview(e.raw_text))
+            raw_item.setToolTip(e.raw_text)
+            final_item = QTableWidgetItem(_preview(e.final_text))
+            final_item.setToolTip(e.final_text)
             self.hist_table.setItem(row, 0, t_item)
-            self.hist_table.setItem(row, 1, QTableWidgetItem(e.preset_name))
-            self.hist_table.setItem(row, 2, QTableWidgetItem(e.raw_text[:120]))
-            self.hist_table.setItem(row, 3, QTableWidgetItem(e.final_text[:120]))
+            self.hist_table.setItem(row, 1, mode_item)
+            self.hist_table.setItem(row, 2, raw_item)
+            self.hist_table.setItem(row, 3, final_item)
+            if prev_id is not None and e.id == prev_id:
+                reselect_row = row
+
+        if reselect_row >= 0:
+            self.hist_table.selectRow(reselect_row)
+        elif filtered:
+            self.hist_table.selectRow(0)
+        else:
+            self._selected_entry_id = None
+            self.hist_raw_view.clear()
+            self.hist_final_view.clear()
+            self.hist_meta_lbl.setText(
+                "Ничего не найдено по запросу." if q else "История пока пуста."
+            )
+            self.btn_hist_rerun.setEnabled(False)
+            self.btn_copy_hist_raw.setEnabled(False)
+            self.btn_copy_hist_final.setEnabled(False)
 
     def _on_history_selection(self) -> None:
         rows = self.hist_table.selectionModel().selectedRows()
         if not rows:
             self._selected_entry_id = None
+            self.hist_raw_view.clear()
+            self.hist_final_view.clear()
+            self.hist_meta_lbl.setText("Выберите запись в таблице (двойной клик — копировать итог).")
+            self.btn_hist_rerun.setEnabled(False)
+            self.btn_copy_hist_raw.setEnabled(False)
+            self.btn_copy_hist_final.setEnabled(False)
             return
         eid = self.hist_table.item(rows[0].row(), 0).data(Qt.ItemDataRole.UserRole)
         self._selected_entry_id = int(eid)
@@ -1390,6 +1483,34 @@ class MainWindow(QMainWindow):
             if e.id == self._selected_entry_id:
                 self.hist_raw_view.setPlainText(e.raw_text)
                 self.hist_final_view.setPlainText(e.final_text)
+                ts = e.created_at
+                try:
+                    ts = datetime.fromisoformat(e.created_at).astimezone().strftime("%d.%m.%Y %H:%M:%S")
+                except Exception:
+                    pass
+                meta_parts = [ts, e.preset_name]
+                if e.duration_sec > 0:
+                    meta_parts.append(f"{e.duration_sec:.1f} с")
+                if e.asr_model:
+                    meta_parts.append(f"ASR: {e.asr_model}")
+                if e.llm_model:
+                    meta_parts.append(f"LLM: {e.llm_model}")
+                self.hist_meta_lbl.setText("  ·  ".join(meta_parts))
+                self.btn_hist_rerun.setEnabled(True)
+                self.btn_copy_hist_raw.setEnabled(bool(e.raw_text.strip()))
+                self.btn_copy_hist_final.setEnabled(bool(e.final_text.strip()))
+                break
+
+    def _on_history_double_clicked(self, row: int, _col: int) -> None:
+        item = self.hist_table.item(row, 0)
+        if item is None:
+            return
+        eid = int(item.data(Qt.ItemDataRole.UserRole))
+        for e in self._history_entries:
+            if e.id == eid:
+                text = e.final_text.strip() or e.raw_text.strip()
+                if text:
+                    self.copy_text_requested.emit(text)
                 break
 
     def _rerun_selected_history(self) -> None:
@@ -1397,7 +1518,11 @@ class MainWindow(QMainWindow):
             return
         pid = str(self.hist_rerun_combo.currentData() or "")
         if pid:
-            self.history_rerun_requested.emit(self._selected_entry_id, pid)
+            self.history_rerun_requested.emit(
+                self._selected_entry_id,
+                pid,
+                self.hist_save_as_new.isChecked(),
+            )
 
     def _delete_selected_history(self) -> None:
         rows = self.hist_table.selectionModel().selectedRows()
