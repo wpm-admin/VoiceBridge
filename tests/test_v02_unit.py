@@ -724,6 +724,32 @@ class TestThemeQss(unittest.TestCase):
                 # Dark mode must never fall back to white stripes
                 self.assertNotEqual(pal.table_alt.lower(), "#ffffff")
 
+    def test_main_window_theme_switch_refreshes_status_badge_and_split_mode(self) -> None:
+        import os
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+
+        from voicebridge.config import AppSettings, ModeConfig, default_presets
+        from voicebridge.ui.main_window import MainWindow
+        from voicebridge.ui.theme import get_palette
+
+        QApplication.instance() or QApplication([])
+        win = MainWindow(AppSettings(theme="dark"), default_presets(), [])
+        try:
+            win.set_dictation_state("idle", "Готово за 1.2 с (вставлено).")
+            self.assertIn(get_palette("dark").ok_soft, win.asr_state_lbl.styleSheet())
+            win.apply_theme("light")
+            self.assertIn(get_palette("light").ok_soft, win.asr_state_lbl.styleSheet())
+
+            win.sync_mode(ModeConfig(source_lang="ru", translate_enabled=True, target_lang="en"))
+            self.assertTrue(win._doc_split_mode)
+            win.sync_mode(ModeConfig(source_lang="ru", translate_enabled=False, target_lang="en"))
+            self.assertFalse(win._doc_split_mode)
+        finally:
+            win.allow_real_close()
+            win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

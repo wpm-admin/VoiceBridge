@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPoint, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..config import SUPPORTED_LANGUAGES, ModeConfig
+from .icons import make_icon
 from .theme import ThemePalette, get_palette
 
 
@@ -67,7 +68,7 @@ class _DotsMeter(QWidget):
                 color = QColor(self._palette.accent)
                 p.setBrush(color)
                 p.setPen(Qt.PenStyle.NoPen)
-                p.drawRoundedRect(x - 2.0, cy - amp / 2.0, 4.0, amp, 2.0, 2.0)
+                p.drawRoundedRect(QRectF(x - 2.0, cy - amp / 2.0, 4.0, amp), 2.0, 2.0)
             elif self._state in ("transcribing", "translating"):
                 pulse = 0.35 + 0.65 * (0.5 + 0.5 * math.sin(self._phase * 1.4 - i * 0.65))
                 color = QColor(self._palette.accent_hover if self._state == "transcribing" else self._palette.warn_fg)
@@ -75,21 +76,21 @@ class _DotsMeter(QWidget):
                 p.setBrush(color)
                 p.setPen(Qt.PenStyle.NoPen)
                 r = 2.0 + pulse * 1.4
-                p.drawEllipse(x - r, cy - r, r * 2.0, r * 2.0)
+                p.drawEllipse(QRectF(x - r, cy - r, r * 2.0, r * 2.0))
             elif self._state == "done":
                 p.setBrush(QColor(self._palette.ok_fg))
                 p.setPen(Qt.PenStyle.NoPen)
-                p.drawEllipse(x - 2.0, cy - 2.0, 4.0, 4.0)
+                p.drawEllipse(QRectF(x - 2.0, cy - 2.0, 4.0, 4.0))
             elif self._state == "error":
                 p.setBrush(QColor(self._palette.err_fg))
                 p.setPen(Qt.PenStyle.NoPen)
-                p.drawEllipse(x - 2.0, cy - 2.0, 4.0, 4.0)
+                p.drawEllipse(QRectF(x - 2.0, cy - 2.0, 4.0, 4.0))
             else:
                 idle_c = QColor(self._palette.pill_muted)
                 idle_c.setAlpha(140)
                 p.setBrush(idle_c)
                 p.setPen(Qt.PenStyle.NoPen)
-                p.drawEllipse(x - 1.9, cy - 1.9, 3.8, 3.8)
+                p.drawEllipse(QRectF(x - 1.9, cy - 1.9, 3.8, 3.8))
 
 
 class _LivePreviewBanner(QWidget):
@@ -172,8 +173,9 @@ class FloatingOverlay(QWidget):
         layout.setContentsMargins(12, 8, 12, 8)
         layout.setSpacing(8)
 
-        self.mic_btn = QPushButton("●")
+        self.mic_btn = QPushButton("")
         self.mic_btn.setFixedSize(26, 26)
+        self.mic_btn.setIconSize(QSize(13, 13))
         self.mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.mic_btn.setToolTip("Старт / Стоп записи")
         self.mic_btn.clicked.connect(self.toggle_record.emit)
@@ -259,14 +261,13 @@ class FloatingOverlay(QWidget):
             border, bg, fg = pal.ok_fg, pal.badge_bg, pal.ok_fg
         else:
             border, bg, fg = pal.pill_border, "transparent", pal.pill_fg
+        self.mic_btn.setIcon(make_icon("stop" if state == "recording" else "mic", fg, 13))
         self.mic_btn.setStyleSheet(
             f"""
             QPushButton {{
                 background: {bg};
                 border: 1.5px solid {border};
                 border-radius: 13px;
-                color: {fg};
-                font-size: 10px;
                 padding: 0px;
             }}
             QPushButton:hover {{ border-color: {pal.accent}; }}

@@ -26,7 +26,7 @@ from ..model_downloader import (
     format_size_mb,
     is_model_installed,
 )
-from .theme import get_palette
+from .theme import apply_windows_titlebar_theme, get_palette
 
 
 class ModelManagerDialog(QDialog):
@@ -72,6 +72,10 @@ class ModelManagerDialog(QDialog):
 
         self._build_ui()
         self._refresh_cards()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        apply_windows_titlebar_theme(self, self._theme)
 
     def _build_ui(self) -> None:
         pal = get_palette(self._theme)

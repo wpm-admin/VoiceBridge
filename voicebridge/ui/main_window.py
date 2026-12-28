@@ -4,11 +4,12 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QAbstractSpinBox,
+    QBoxLayout,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -40,7 +41,6 @@ from PySide6.QtWidgets import (
 from .. import APP_NAME, __version__
 from ..asr import asr_model_statuses, describe_asr_route
 from ..audio import list_input_devices, resolve_input_device
-from ..hotkey import HotkeyCaptureSession
 from ..config import (
     SUPPORTED_LANGUAGES,
     AppSettings,
@@ -50,10 +50,31 @@ from ..config import (
     default_presets,
 )
 from ..dictionary import apply_dictionary, export_dictionary_json, import_dictionary_json
+from ..hotkey import HotkeyCaptureSession
 from ..llm_server import ServerStatus
 from ..storage import HistoryEntry
 from ..text_processor import detect_model_kind
-from .theme import get_palette
+from .icons import make_icon
+from .theme import apply_windows_titlebar_theme, get_palette
+
+
+def _format_hotkey_label(combo: str) -> str:
+    parts = [p.strip().strip("<>") for p in (combo or "").split("+") if p.strip()]
+    mapping = {
+        "ctrl": "Ctrl",
+        "control": "Ctrl",
+        "alt": "Alt",
+        "shift": "Shift",
+        "win": "Win",
+        "cmd": "Win",
+        "super": "Win",
+        "space": "Space",
+        "esc": "Esc",
+        "tab": "Tab",
+        "enter": "Enter",
+    }
+    pretty = [mapping.get(p.lower(), p.upper() if len(p) <= 2 else p.capitalize()) for p in parts]
+    return "+".join(pretty) if pretty else "Alt+Win"
 
 
 class _IgnoreWheelFilter(QObject):
@@ -67,7 +88,7 @@ class _IgnoreWheelFilter(QObject):
 
 
 class MainWindow(QMainWindow):
-    """Main dark control center for VoiceBridge. Closing (X) minimizes to tray."""
+    """Main control center for VoiceBridge. Closing (X) minimizes to tray."""
 
     toggle_record = Signal()
     server_check_requested = Signal()
@@ -94,6 +115,15 @@ class MainWindow(QMainWindow):
     _hk_capture_done = Signal(str)
     _hk_capture_cancel = Signal()
 
+    _NAV_ITEMS: tuple[tuple[str, str], ...] = (
+        ("Диктовка", "mic"),
+        ("История", "clock"),
+        ("Файлы", "file"),
+        ("Пресеты", "sliders"),
+        ("Словарь", "book"),
+        ("Настройки", "settings"),
+    )
+
     def __init__(
         self,
         settings: AppSettings,
@@ -117,6 +147,10 @@ class MainWindow(QMainWindow):
         self._last_server_status: ServerStatus | None = None
         self._last_mic_color_role: str = "muted"
         self._srv_expanded: bool = False
+        self._doc_split_mode: bool = False
+        self._dictation_state: str = "idle"
+        self._last_dictation_msg: str = "Готово к диктовке"
+        self._last_entry_had_translation: bool = False
         self._no_wheel_filter = _IgnoreWheelFilter(self)
         self._hotkey_capture: HotkeyCaptureSession | None = None
         self._hotkey_before_capture: str = ""
@@ -136,17 +170,31 @@ class MainWindow(QMainWindow):
         root.addWidget(self.stack, 1)
 
         self.stack.addWidget(self._build_status_page())
-        self.stack.addWidget(self._build_files_page())
         self.stack.addWidget(self._build_history_page())
+        self.stack.addWidget(self._build_files_page())
         self.stack.addWidget(self._build_presets_page())
         self.stack.addWidget(self._build_dictionary_page())
         self.stack.addWidget(self._build_settings_page())
 
+        root.addWidget(self._build_srv_drawer())
+        root.addWidget(self._build_statusbar())
+
         self.nav_buttons[0].setChecked(True)
+        self._refresh_nav_icons()
         self.sync_presets(self._presets, self._settings.active_preset_id)
         self.sync_mode(self._settings.current_mode())
         self.sync_dictionary(self._rules)
         self.sync_settings(self._settings)
+        self._update_recent_rail_visibility()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        apply_windows_titlebar_theme(self, self._theme)
+        self._update_recent_rail_visibility()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._update_recent_rail_visibility()
 
     def allow_real_close(self) -> None:
         self._allow_close = True
@@ -161,302 +209,616 @@ class MainWindow(QMainWindow):
         self.hide()
         self.minimized_to_tray.emit()
 
-    # ---------- Two-row header: Brand bar + full-width Nav bar ----------
+    # ---------- Single-row Top Navigation Bar ----------
     def _build_header(self) -> QWidget:
-        wrapper = QWidget()
-        v = QVBoxLayout(wrapper)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(0)
-
-        # Row 1: Compact brand icon + "VB" | translator status | theme toggle
-        brand_bar = QWidget()
-        brand_bar.setObjectName("BrandBar")
-        b_lay = QHBoxLayout(brand_bar)
-        b_lay.setContentsMargins(18, 9, 18, 9)
-        b_lay.setSpacing(8)
+        top_bar = QFrame()
+        top_bar.setObjectName("TopBar")
+        top_bar.setFixedHeight(48)
+        lay = QHBoxLayout(top_bar)
+        lay.setContentsMargins(16, 0, 14, 0)
+        lay.setSpacing(6)
 
         icon_lbl = QLabel()
         assets_dir = Path(__file__).resolve().parent.parent / "assets"
         icon_path = assets_dir / "icon.png"
         if icon_path.exists():
-            icon_lbl.setPixmap(QIcon(str(icon_path)).pixmap(26, 26))
-        brand = QLabel("VB")
+            icon_lbl.setPixmap(QIcon(str(icon_path)).pixmap(22, 22))
+        brand = QLabel("VoiceBridge")
         brand.setObjectName("BrandLabel")
         brand.setToolTip(f"{APP_NAME} v{__version__}")
-        b_lay.addWidget(icon_lbl)
-        b_lay.addWidget(brand)
-
-        b_lay.addStretch(1)
-
-        self.sidebar_server_lbl = QLabel("○ Выключен")
-        self.sidebar_server_lbl.setObjectName("MutedText")
-        b_lay.addWidget(self.sidebar_server_lbl)
-        b_lay.addSpacing(8)
-
-        is_gpu = (self._settings.llm_backend or "cpu").strip().lower() == "vulkan"
-        self.btn_compute_toggle = QPushButton("Режим: GPU" if is_gpu else "Режим: CPU")
-        self.btn_compute_toggle.setObjectName("ComputeBtn")
-        self.btn_compute_toggle.setCheckable(True)
-        self.btn_compute_toggle.setChecked(is_gpu)
-        self.btn_compute_toggle.setMinimumWidth(104)
-        self.btn_compute_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_compute_toggle.setToolTip(
-            "Режим вычислений: CPU (0 VRAM — удобно во время игр) / GPU (Vulkan — быстрее на видеокарте)."
-        )
-        self.btn_compute_toggle.toggled.connect(self._on_compute_toggled)
-        b_lay.addWidget(self.btn_compute_toggle)
-        b_lay.addSpacing(6)
-
-        self.btn_theme_toggle = QPushButton("☀" if self._theme == "dark" else "☾")
-        self.btn_theme_toggle.setObjectName("ThemeBtn")
-        self.btn_theme_toggle.setFixedWidth(36)
-        self.btn_theme_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_theme_toggle.setToolTip("Переключить тему (тёмная / светлая)")
-        self.btn_theme_toggle.clicked.connect(self._on_theme_toggle_clicked)
-        b_lay.addWidget(self.btn_theme_toggle)
-        v.addWidget(brand_bar)
-
-        # Row 2: Dedicated full-width navigation strip (buttons fit content cleanly)
-        nav_bar = QWidget()
-        nav_bar.setObjectName("NavBar")
-        n_lay = QHBoxLayout(nav_bar)
-        n_lay.setContentsMargins(14, 6, 14, 6)
-        n_lay.setSpacing(4)
+        lay.addWidget(icon_lbl)
+        lay.addWidget(brand)
+        lay.addSpacing(14)
 
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
         self.nav_buttons: list[QPushButton] = []
-        items = [
-            "Статус",
-            "Файлы и субтитры",
-            "История",
-            "Пресеты",
-            "Словарь замен",
-            "Настройки",
-        ]
-        for idx, label in enumerate(items):
+        for idx, (label, _icon_name) in enumerate(self._NAV_ITEMS):
             btn = QPushButton(label)
             btn.setObjectName("NavBtn")
             btn.setCheckable(True)
+            btn.setIconSize(QSize(14, 14))
             btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            # Ensure generous width so Qt never clips checked text (even with wider fonts like Rubik)
             btn.ensurePolished()
-            fm = btn.fontMetrics()
-            btn.setMinimumWidth(fm.horizontalAdvance(label) + 42)
-            btn.clicked.connect(lambda _c=False, i=idx: self.stack.setCurrentIndex(i))
+            btn.setMinimumWidth(btn.fontMetrics().horizontalAdvance(label) + 46)
+            btn.clicked.connect(lambda _c=False, i=idx: self._on_nav_clicked(i))
             self.nav_group.addButton(btn, idx)
             self.nav_buttons.append(btn)
-            n_lay.addWidget(btn)
-        n_lay.addStretch(1)
-        v.addWidget(nav_bar)
-        return wrapper
+            lay.addWidget(btn)
 
-    # ---------- Page 0: Status (Dictation first -> Result -> Collapsible Translator) ----------
+        lay.addStretch(1)
+
+        self.btn_theme_toggle = QPushButton("")
+        self.btn_theme_toggle.setObjectName("ThemeBtn")
+        self.btn_theme_toggle.setFixedSize(32, 32)
+        self.btn_theme_toggle.setIconSize(QSize(15, 15))
+        self.btn_theme_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_theme_toggle.setToolTip("Переключить тему (тёмная / светлая)")
+        self.btn_theme_toggle.clicked.connect(self._on_theme_toggle_clicked)
+        lay.addWidget(self.btn_theme_toggle)
+        return top_bar
+
+    def _on_nav_clicked(self, idx: int) -> None:
+        self.stack.setCurrentIndex(idx)
+        self._refresh_nav_icons()
+
+    def _refresh_nav_icons(self) -> None:
+        pal = get_palette(self._theme)
+        for btn, (_label, icon_name) in zip(self.nav_buttons, self._NAV_ITEMS):
+            color = pal.accent if btn.isChecked() else pal.text_secondary
+            btn.setIcon(make_icon(icon_name, color, 15))
+
+    # ---------- Page 0: Dictation (Command Bar + Clean Transcript Canvas + Wide Recent Rail) ----------
     def _build_status_page(self) -> QWidget:
         page = QWidget()
         page.setObjectName("PageBody")
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(24, 18, 24, 18)
+        outer = QHBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        # Main workspace container (centered with comfortable reading width on ultrawide monitors)
+        ws_host = QWidget()
+        ws_host.setObjectName("PageBody")
+        ws_outer = QHBoxLayout(ws_host)
+        ws_outer.setContentsMargins(24, 20, 24, 18)
+        ws_outer.setSpacing(0)
+
+        ws = QWidget()
+        ws.setObjectName("PageBody")
+        ws.setMaximumWidth(900)
+        ws.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        lay = QVBoxLayout(ws)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(14)
 
-        title = QLabel("Быстрая диктовка")
-        title.setObjectName("SectionTitle")
-        lay.addWidget(title)
+        # 1. Unified Command Bar
+        cmd_bar = QFrame()
+        cmd_bar.setObjectName("CommandBar")
+        row = QHBoxLayout(cmd_bar)
+        row.setContentsMargins(12, 9, 12, 9)
+        row.setSpacing(8)
 
-        # 1. Hero Card: Speech language + Translate toggle + Cleanup + Record button
-        rec_card = QFrame()
-        rec_card.setObjectName("Card")
-        r_lay = QVBoxLayout(rec_card)
-        r_lay.setContentsMargins(18, 16, 18, 14)
-        r_lay.setSpacing(10)
-
-        row = QHBoxLayout()
-        row.setSpacing(10)
         self.mode_src_combo = QComboBox()
-        self.mode_src_combo.setMinimumWidth(130)
+        self.mode_src_combo.setMinimumWidth(132)
+        self.mode_src_combo.setToolTip("Язык речи")
         for code, lbl in SUPPORTED_LANGUAGES.items():
             self.mode_src_combo.addItem(lbl, code)
         self.mode_src_combo.currentIndexChanged.connect(self._on_mode_control_changed)
 
-        self.mode_translate_chk = QCheckBox("Переводить")
+        self._arrow_lbl = QLabel()
+        self._arrow_lbl.setFixedWidth(16)
+        self._arrow_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.mode_translate_chk = QPushButton("Перевод")
+        self.mode_translate_chk.setObjectName("TogglePill")
+        self.mode_translate_chk.setCheckable(True)
+        self.mode_translate_chk.setMinimumWidth(86)
+        self.mode_translate_chk.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mode_translate_chk.setToolTip("Включить локальный офлайн-перевод")
         self.mode_translate_chk.toggled.connect(self._on_mode_control_changed)
 
         self.mode_tgt_combo = QComboBox()
-        self.mode_tgt_combo.setMinimumWidth(130)
+        self.mode_tgt_combo.setMinimumWidth(124)
+        self.mode_tgt_combo.setToolTip("Язык перевода")
         for code, lbl in SUPPORTED_LANGUAGES.items():
             if code != "auto":
                 self.mode_tgt_combo.addItem(lbl, code)
         self.mode_tgt_combo.currentIndexChanged.connect(self._on_mode_control_changed)
 
-        self.mode_cleanup_chk = QCheckBox("Очищать речь")
+        self.mode_cleanup_chk = QPushButton("Очистка")
+        self.mode_cleanup_chk.setObjectName("TogglePill")
+        self.mode_cleanup_chk.setCheckable(True)
+        self.mode_cleanup_chk.setMinimumWidth(86)
+        self.mode_cleanup_chk.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mode_cleanup_chk.setToolTip("Мгновенно убирать слова-паразиты и повторы (0 мс)")
         self.mode_cleanup_chk.toggled.connect(self._on_mode_control_changed)
 
-        self.hotkey_badge = QLabel(f"Хоткей: {self._settings.hotkey}")
-        self.hotkey_badge.setObjectName("MutedText")
-
-        self.btn_record = QPushButton("Начать запись")
+        self.btn_record = QPushButton("Записать")
         self.btn_record.setObjectName("PrimaryBtn")
-        self.btn_record.setMinimumWidth(168)
+        self.btn_record.setIconSize(QSize(14, 14))
+        self.btn_record.setMinimumHeight(34)
+        self.btn_record.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_record.clicked.connect(self.toggle_record.emit)
 
-        row.addWidget(QLabel("Язык речи:"))
         row.addWidget(self.mode_src_combo)
-        row.addSpacing(8)
+        row.addWidget(self._arrow_lbl)
         row.addWidget(self.mode_translate_chk)
         row.addWidget(self.mode_tgt_combo)
-        row.addSpacing(8)
+        row.addSpacing(2)
         row.addWidget(self.mode_cleanup_chk)
         row.addStretch(1)
         row.addWidget(self.btn_record)
-        r_lay.addLayout(row)
+        lay.addWidget(cmd_bar)
 
-        meta_row = QHBoxLayout()
-        self.asr_state_lbl = QLabel("Готово к диктовке.")
+        # 2. Canvas Header: clean status pill + Original toggle + Copy button
+        meta_bar = QHBoxLayout()
+        meta_bar.setContentsMargins(2, 4, 2, 0)
+        meta_bar.setSpacing(8)
+
+        self.asr_state_lbl = QLabel("Готово к диктовке")
         self.asr_state_lbl.setObjectName("SecondaryText")
-        self.status_mic_lbl = QLabel("Микрофон: проверка…")
-        self.status_mic_lbl.setObjectName("MutedText")
-        meta_row.addWidget(self.asr_state_lbl)
-        meta_row.addSpacing(14)
-        meta_row.addWidget(self.status_mic_lbl, 1)
-        meta_row.addWidget(self.hotkey_badge)
-        r_lay.addLayout(meta_row)
-
         self.mode_hint_lbl = QLabel("")
         self.mode_hint_lbl.setObjectName("MutedText")
-        self.mode_hint_lbl.setWordWrap(True)
-        r_lay.addWidget(self.mode_hint_lbl)
-        lay.addWidget(rec_card)
+        self.hotkey_badge = QLabel("")
+        self.hotkey_badge.setObjectName("MutedText")
+        self.hotkey_badge.setVisible(False)  # kept for compatibility; hotkey shown on record button
 
-        # 2. Main working area: Last result
-        last_card = QFrame()
-        last_card.setObjectName("Card")
-        l_lay = QVBoxLayout(last_card)
-        l_lay.setContentsMargins(18, 16, 18, 16)
-        l_lay.setSpacing(8)
-        lh = QHBoxLayout()
-        res_title = QLabel("Последний результат")
-        res_title.setObjectName("CardTitle")
-        lh.addWidget(res_title)
-        lh.addStretch(1)
-        btn_copy_last = QPushButton("Копировать")
-        btn_copy_last.clicked.connect(
-            lambda: self.copy_text_requested.emit(self.last_final_edit.toPlainText())
-        )
-        lh.addWidget(btn_copy_last)
-        l_lay.addLayout(lh)
+        self.btn_show_raw = QPushButton("Оригинал")
+        self.btn_show_raw.setObjectName("GhostBtn")
+        self.btn_show_raw.setCheckable(True)
+        self.btn_show_raw.setIconSize(QSize(14, 14))
+        self.btn_show_raw.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_show_raw.setToolTip("Показать исходную расшифровку до очистки")
+        self.btn_show_raw.toggled.connect(self._on_show_raw_toggled)
 
-        self.last_raw_edit = QPlainTextEdit()
-        self.last_raw_edit.setReadOnly(True)
-        self.last_raw_edit.setPlaceholderText("Текст, который услышала программа…")
-        self.last_raw_edit.setMaximumHeight(105)
+        self.btn_copy_last = QPushButton("Копировать")
+        self.btn_copy_last.setIconSize(QSize(14, 14))
+        self.btn_copy_last.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_copy_last.clicked.connect(self._copy_last_result)
 
+        meta_bar.addWidget(self.asr_state_lbl)
+        meta_bar.addWidget(self.mode_hint_lbl, 1)
+        meta_bar.addWidget(self.btn_show_raw)
+        meta_bar.addWidget(self.btn_copy_last)
+        lay.addLayout(meta_bar)
+
+        # 3. Clean Transcript Document Canvas (single document by default; 2-col split when translating)
+        self._doc_card = QFrame()
+        self._doc_card.setObjectName("DocCard")
+        self._doc_layout = QBoxLayout(QBoxLayout.Direction.TopToBottom, self._doc_card)
+        self._doc_layout.setContentsMargins(0, 0, 0, 0)
+        self._doc_layout.setSpacing(0)
+
+        # Final text pane
+        self._final_pane = QFrame()
+        self._final_pane.setObjectName("DocSplitLeft")
+        f_lay = QVBoxLayout(self._final_pane)
+        f_lay.setContentsMargins(20, 18, 20, 18)
+        f_lay.setSpacing(8)
+        self._final_pane_lbl = QLabel("Перевод")
+        self._final_pane_lbl.setObjectName("SubLabel")
+        self._final_pane_lbl.setVisible(False)
         self.last_final_edit = QPlainTextEdit()
+        self.last_final_edit.setObjectName("DocView")
+        self.last_final_edit.setFrameShape(QFrame.Shape.NoFrame)
         self.last_final_edit.setReadOnly(True)
-        self.last_final_edit.setPlaceholderText("Готовый очищенный или переведённый текст…")
-
-        l_lay.addWidget(QLabel("Распознано:"))
-        l_lay.addWidget(self.last_raw_edit)
-        l_lay.addWidget(QLabel("Готовый текст:"))
-        l_lay.addWidget(self.last_final_edit, 1)
-        lay.addWidget(last_card, 1)
-
-        # 3. Compact collapsible Translator bar (quiet when OFF; expands when needed/clicked)
-        self.srv_card = QFrame()
-        self.srv_card.setObjectName("Card")
-        s_lay = QVBoxLayout(self.srv_card)
-        s_lay.setContentsMargins(16, 10, 16, 10)
-        s_lay.setSpacing(8)
-
-        hdr = QHBoxLayout()
-        self.srv_title_lbl = QLabel("Переводчик текста")
-        self.srv_title_lbl.setObjectName("CardTitle")
-        self.srv_badge = QLabel("○ Выключен")
-        self.srv_badge.setStyleSheet(
-            "border-radius: 10px; padding: 2px 10px; font-size: 12px;"
+        self.last_final_edit.setPlaceholderText(
+            "Нажмите горячую клавишу или «Записать» и начните говорить — готовый текст появится здесь и автоматически вставится в активное окно."
         )
-        self.btn_srv_expand = QPushButton("Подробнее ⌄")
-        self.btn_srv_expand.setObjectName("LinkBtn")
+        f_lay.addWidget(self._final_pane_lbl)
+        f_lay.addWidget(self.last_final_edit, 1)
+
+        # Raw / Original pane (collapsible drawer in clean mode; left column in translate split mode)
+        self._raw_pane = QFrame()
+        self._raw_pane.setObjectName("RawDrawer")
+        r_lay = QVBoxLayout(self._raw_pane)
+        r_lay.setContentsMargins(20, 14, 20, 16)
+        r_lay.setSpacing(6)
+        self._raw_pane_lbl = QLabel("Исходная расшифровка")
+        self._raw_pane_lbl.setObjectName("SubLabel")
+        self.last_raw_edit = QPlainTextEdit()
+        self.last_raw_edit.setObjectName("DocViewMuted")
+        self.last_raw_edit.setFrameShape(QFrame.Shape.NoFrame)
+        self.last_raw_edit.setReadOnly(True)
+        self.last_raw_edit.setPlaceholderText("Исходный распознанный текст…")
+        r_lay.addWidget(self._raw_pane_lbl)
+        r_lay.addWidget(self.last_raw_edit, 1)
+
+        self._doc_layout.addWidget(self._final_pane, 1)
+        self._doc_layout.addWidget(self._raw_pane, 0)
+        self._raw_pane.setVisible(False)
+
+        lay.addWidget(self._doc_card, 1)
+
+        ws_outer.addStretch(1)
+        ws_outer.addWidget(ws, 100)
+        ws_outer.addStretch(1)
+        outer.addWidget(ws_host, 1)
+
+        # 4. Wide-screen Right Rail: Recent Dictations (auto-shown at width >= 1220px)
+        self._recent_rail = QFrame()
+        self._recent_rail.setObjectName("RecentRail")
+        self._recent_rail.setFixedWidth(286)
+        rail_lay = QVBoxLayout(self._recent_rail)
+        rail_lay.setContentsMargins(14, 18, 12, 14)
+        rail_lay.setSpacing(8)
+
+        rail_hdr = QHBoxLayout()
+        rail_title = QLabel("Недавние")
+        rail_title.setObjectName("CardTitle")
+        self._recent_count_lbl = QLabel("")
+        self._recent_count_lbl.setObjectName("MutedText")
+        rail_hdr.addWidget(rail_title)
+        rail_hdr.addStretch(1)
+        rail_hdr.addWidget(self._recent_count_lbl)
+        rail_lay.addLayout(rail_hdr)
+
+        self._recent_list = QListWidget()
+        self._recent_list.setObjectName("RecentList")
+        self._recent_list.setWordWrap(True)
+        self._recent_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._recent_list.itemClicked.connect(self._on_recent_clicked)
+        self._recent_list.itemDoubleClicked.connect(self._on_recent_double_clicked)
+        rail_lay.addWidget(self._recent_list, 1)
+
+        outer.addWidget(self._recent_rail)
+        return page
+
+    def _update_recent_rail_visibility(self) -> None:
+        if hasattr(self, "_recent_rail"):
+            self._recent_rail.setVisible(self.width() >= 1220)
+
+    def _copy_last_result(self) -> None:
+        text = self.last_final_edit.toPlainText().strip() or self.last_raw_edit.toPlainText().strip()
+        if text:
+            self.copy_text_requested.emit(text)
+
+    def _on_show_raw_toggled(self, checked: bool) -> None:
+        if not self._doc_split_mode:
+            self._raw_pane.setVisible(bool(checked))
+
+    def _apply_doc_layout_mode(self, split: bool) -> None:
+        self._doc_split_mode = bool(split)
+        self._doc_layout.removeWidget(self._final_pane)
+        self._doc_layout.removeWidget(self._raw_pane)
+        if split:
+            self._doc_layout.setDirection(QBoxLayout.Direction.LeftToRight)
+            self._raw_pane.setObjectName("DocSplitLeft")
+            self._final_pane.setObjectName("DocSplitRight")
+            self._raw_pane.setMaximumHeight(16777215)
+            src = str(self.mode_src_combo.currentData() or "auto")
+            tgt = str(self.mode_tgt_combo.currentData() or "en")
+            src_tag = "Auto" if src == "auto" else src.upper()
+            self._raw_pane_lbl.setText(f"Оригинал · {src_tag}")
+            self._final_pane_lbl.setText(f"Перевод · {tgt.upper()}")
+            self._final_pane_lbl.setVisible(True)
+            self._raw_pane.setVisible(True)
+            self.btn_show_raw.setVisible(False)
+            self._doc_layout.addWidget(self._raw_pane, 1)
+            self._doc_layout.addWidget(self._final_pane, 1)
+        else:
+            self._doc_layout.setDirection(QBoxLayout.Direction.TopToBottom)
+            self._final_pane.setObjectName("DocSplitLeft")
+            self._raw_pane.setObjectName("RawDrawer")
+            self._raw_pane.setMaximumHeight(175)
+            self._raw_pane_lbl.setText("Исходная расшифровка (до очистки)")
+            self._final_pane_lbl.setVisible(False)
+            self.btn_show_raw.setVisible(True)
+            self._raw_pane.setVisible(self.btn_show_raw.isChecked())
+            self._doc_layout.addWidget(self._final_pane, 2)
+            self._doc_layout.addWidget(self._raw_pane, 1)
+
+        for w in (self._raw_pane, self._final_pane):
+            w.style().unpolish(w)
+            w.style().polish(w)
+
+    def _on_recent_clicked(self, item: QListWidgetItem) -> None:
+        eid = item.data(Qt.ItemDataRole.UserRole)
+        for e in self._history_entries:
+            if e.id == eid:
+                self.set_last_result(e)
+                ts = e.created_at
+                try:
+                    ts = datetime.fromisoformat(e.created_at).astimezone().strftime("%H:%M")
+                except Exception:
+                    pass
+                self.asr_state_lbl.setText(f"{e.preset_name} · {ts}")
+                break
+
+    def _on_recent_double_clicked(self, item: QListWidgetItem) -> None:
+        eid = item.data(Qt.ItemDataRole.UserRole)
+        for e in self._history_entries:
+            if e.id == eid:
+                text = e.final_text.strip() or e.raw_text.strip()
+                if text:
+                    self.copy_text_requested.emit(text)
+                break
+
+    # ---------- Bottom Translator Drawer + Quiet Status Bar ----------
+    def _build_srv_drawer(self) -> QWidget:
+        self.srv_card = QFrame()
+        self.srv_card.setObjectName("SrvDrawer")
+        s_lay = QHBoxLayout(self.srv_card)
+        s_lay.setContentsMargins(16, 8, 16, 8)
+        s_lay.setSpacing(10)
+
+        self.srv_title_lbl = QLabel("Переводчик")
+        self.srv_title_lbl.setObjectName("CardTitle")
+        self.srv_info = QLabel("Выключен (включается автоматически при включении перевода).")
+        self.srv_info.setObjectName("MutedText")
+        self.srv_info.setWordWrap(True)
+
+        self.btn_start_srv = QPushButton("Запустить")
+        self.btn_start_srv.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_start_srv.setToolTip(
+            "Запустит локальный переводчик (или подключится к уже запущенному)."
+        )
+        self.btn_start_srv.clicked.connect(self.server_start_requested.emit)
+
+        self.btn_stop_srv = QPushButton("Выключить")
+        self.btn_stop_srv.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_stop_srv.setToolTip(
+            "Выключит переводчик, только если его запустил сам VoiceBridge."
+        )
+        self.btn_stop_srv.clicked.connect(self.server_stop_requested.emit)
+
+        s_lay.addWidget(self.srv_title_lbl)
+        s_lay.addWidget(self.srv_info, 1)
+        s_lay.addWidget(self.btn_start_srv)
+        s_lay.addWidget(self.btn_stop_srv)
+
+        self.srv_details = self.srv_card
+        self.srv_card.setVisible(False)
+        return self.srv_card
+
+    def _build_statusbar(self) -> QWidget:
+        bar = QFrame()
+        bar.setObjectName("StatusBar")
+        bar.setFixedHeight(34)
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(14, 0, 12, 0)
+        lay.setSpacing(10)
+
+        self.status_mic_lbl = QLabel("Микрофон: проверка…")
+        self.status_mic_lbl.setObjectName("MutedText")
+
+        sep1 = QFrame()
+        sep1.setObjectName("StatusSep")
+        sep1.setFixedHeight(12)
+
+        self.status_asr_lbl = QLabel("ASR: авто")
+        self.status_asr_lbl.setObjectName("MutedText")
+
+        lay.addWidget(self.status_mic_lbl)
+        lay.addWidget(sep1)
+        lay.addWidget(self.status_asr_lbl)
+        lay.addStretch(1)
+
+        self.srv_badge = QLabel("○ Переводчик выкл")
+        self.srv_badge.setObjectName("MutedText")
+        self.sidebar_server_lbl = self.srv_badge  # single status label — zero duplication
+
+        self.btn_srv_quick_start = QPushButton("Включить")
+        self.btn_srv_quick_start.setObjectName("StatusBtn")
+        self.btn_srv_quick_start.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_srv_quick_start.setToolTip("Запустить локальный переводчик")
+        self.btn_srv_quick_start.clicked.connect(self.server_start_requested.emit)
+
+        sep2 = QFrame()
+        sep2.setObjectName("StatusSep")
+        sep2.setFixedHeight(12)
+
+        is_gpu = (self._settings.llm_backend or "cpu").strip().lower() == "vulkan"
+        self.btn_compute_toggle = QPushButton("GPU · Vulkan" if is_gpu else "CPU · 0 VRAM")
+        self.btn_compute_toggle.setObjectName("ComputeBtn")
+        self.btn_compute_toggle.setCheckable(True)
+        self.btn_compute_toggle.setChecked(is_gpu)
+        self.btn_compute_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_compute_toggle.setToolTip(
+            "Переключить вычисления переводчика: CPU (0 VRAM) ↔ GPU (Vulkan)"
+        )
+        self.btn_compute_toggle.toggled.connect(self._on_compute_toggled)
+
+        self.btn_srv_expand = QPushButton("Подробнее")
+        self.btn_srv_expand.setObjectName("StatusBtn")
         self.btn_srv_expand.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_srv_expand.clicked.connect(self._toggle_srv_details)
 
-        self.btn_srv_quick_start = QPushButton("Включить")
-        self.btn_srv_quick_start.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_srv_quick_start.setToolTip(
-            "Запустит локальный переводчик (нужен только при включённой галочке «Переводить»)."
-        )
-        self.btn_srv_quick_start.clicked.connect(self.server_start_requested.emit)
+        lay.addWidget(self.srv_badge)
+        lay.addWidget(self.btn_srv_quick_start)
+        lay.addWidget(sep2)
+        lay.addWidget(self.btn_compute_toggle)
+        lay.addWidget(self.btn_srv_expand)
+        return bar
 
-        hdr.addWidget(self.srv_title_lbl)
-        hdr.addSpacing(8)
-        hdr.addWidget(self.srv_badge)
-        hdr.addStretch(1)
-        hdr.addWidget(self.btn_srv_expand)
-        hdr.addWidget(self.btn_srv_quick_start)
-        s_lay.addLayout(hdr)
-
-        self.srv_details = QWidget()
-        sd_lay = QVBoxLayout(self.srv_details)
-        sd_lay.setContentsMargins(0, 4, 0, 2)
-        sd_lay.setSpacing(8)
-
-        self.srv_info = QLabel("Нужен только если включена галочка «Переводить».")
-        self.srv_info.setObjectName("MutedText")
-        self.srv_info.setWordWrap(True)
-        sd_lay.addWidget(self.srv_info)
-
-        s_btns = QHBoxLayout()
-        self.btn_start_srv = QPushButton("Запустить")
-        self.btn_start_srv.setToolTip("Запустит локальный переводчик (или подключится к уже запущенному).")
-        self.btn_start_srv.clicked.connect(self.server_start_requested.emit)
-        self.btn_stop_srv = QPushButton("Выключить")
-        self.btn_stop_srv.setToolTip(
-            "Выключит переводчик, только если его запустил сам VoiceBridge (чужие программы не тронет)."
-        )
-        self.btn_stop_srv.clicked.connect(self.server_stop_requested.emit)
-        s_btns.addWidget(self.btn_start_srv)
-        s_btns.addWidget(self.btn_stop_srv)
-        s_btns.addStretch(1)
-        sd_lay.addLayout(s_btns)
-
-        self.srv_details.setVisible(False)
-        s_lay.addWidget(self.srv_details)
-        lay.addWidget(self.srv_card)
-        return page
-
-    # ---------- Page 1: Files & Subtitles ----------
-    def _build_files_page(self) -> QWidget:
+    # ---------- Page 1: History ----------
+    def _build_history_page(self) -> QWidget:
         page = QWidget()
+        page.setObjectName("PageBody")
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(24, 22, 24, 22)
+        lay.setContentsMargins(24, 18, 24, 16)
         lay.setSpacing(12)
 
-        title = QLabel("Обработка аудио и видео (субтитры SRT / ASS)")
+        hdr = QHBoxLayout()
+        title = QLabel("История диктовок")
         title.setObjectName("SectionTitle")
-        lay.addWidget(title)
+        self.hist_count_lbl = QLabel("Записей: 0")
+        self.hist_count_lbl.setObjectName("MutedText")
+        hdr.addWidget(title)
+        hdr.addSpacing(8)
+        hdr.addWidget(self.hist_count_lbl)
+        hdr.addStretch(1)
 
-        top_btns = QHBoxLayout()
+        self.hist_search = QLineEdit()
+        self.hist_search.setClearButtonEnabled(True)
+        self.hist_search.setFixedWidth(280)
+        self.hist_search.setPlaceholderText("Поиск по тексту, режиму или модели…")
+        self.hist_search.textChanged.connect(self._filter_history_table)
+        hdr.addWidget(self.hist_search)
+        hdr.addSpacing(6)
+
+        btn_del = QPushButton("Удалить")
+        btn_del.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_del.clicked.connect(self._delete_selected_history)
+        btn_clear = QPushButton("Очистить всё")
+        btn_clear.setObjectName("DangerBtn")
+        btn_clear.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_clear.clicked.connect(self._clear_all_history)
+        hdr.addWidget(btn_del)
+        hdr.addWidget(btn_clear)
+        lay.addLayout(hdr)
+
+        # Clean 3-column table (no duplicate Raw/Final columns, no blinding white zebra, no giant tooltips)
+        self.hist_table = QTableWidget(0, 3)
+        self.hist_table.setHorizontalHeaderLabels(["Время", "Режим", "Текст"])
+        self.hist_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.hist_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.hist_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.hist_table.setAlternatingRowColors(True)
+        self.hist_table.setShowGrid(False)
+        self.hist_table.setWordWrap(False)
+        self.hist_table.verticalHeader().setVisible(False)
+        self.hist_table.verticalHeader().setDefaultSectionSize(38)
+        self.hist_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.hist_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.hist_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.hist_table.itemSelectionChanged.connect(self._on_history_selection)
+        self.hist_table.cellDoubleClicked.connect(self._on_history_double_clicked)
+        lay.addWidget(self.hist_table, 2)
+
+        detail = QFrame()
+        detail.setObjectName("Card")
+        dl = QVBoxLayout(detail)
+        dl.setContentsMargins(16, 12, 16, 14)
+        dl.setSpacing(10)
+
+        d_top = QHBoxLayout()
+        d_top.setSpacing(8)
+        self.hist_meta_lbl = QLabel("Выберите запись в списке (двойной клик — копировать).")
+        self.hist_meta_lbl.setObjectName("MutedText")
+        self.hist_meta_lbl.setWordWrap(True)
+        d_top.addWidget(self.hist_meta_lbl, 1)
+
+        self.hist_rerun_combo = QComboBox()
+        self.hist_rerun_combo.setMinimumWidth(160)
+        self.hist_save_as_new = QCheckBox("Как новую запись")
+        self.hist_save_as_new.setToolTip(
+            "Если включено — при перепрогоне создаётся отдельная запись, а исходная остаётся в истории."
+        )
+        self.btn_hist_rerun = QPushButton("Перевести заново")
+        self.btn_hist_rerun.setObjectName("PrimaryBtn")
+        self.btn_hist_rerun.setEnabled(False)
+        self.btn_hist_rerun.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_hist_rerun.clicked.connect(self._rerun_selected_history)
+        d_top.addWidget(self.hist_rerun_combo)
+        d_top.addWidget(self.hist_save_as_new)
+        d_top.addWidget(self.btn_hist_rerun)
+        dl.addLayout(d_top)
+
+        tx_row = QHBoxLayout()
+        tx_row.setSpacing(14)
+
+        self._hist_raw_box = QWidget()
+        raw_col = QVBoxLayout(self._hist_raw_box)
+        raw_col.setContentsMargins(0, 0, 0, 0)
+        raw_col.setSpacing(4)
+        raw_hdr = QHBoxLayout()
+        raw_lbl = QLabel("Исходное распознавание")
+        raw_lbl.setObjectName("SubLabel")
+        self.btn_copy_hist_raw = QPushButton("Копировать")
+        self.btn_copy_hist_raw.setObjectName("GhostBtn")
+        self.btn_copy_hist_raw.setEnabled(False)
+        self.btn_copy_hist_raw.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_copy_hist_raw.clicked.connect(
+            lambda: self.copy_text_requested.emit(self.hist_raw_view.toPlainText())
+        )
+        raw_hdr.addWidget(raw_lbl)
+        raw_hdr.addStretch(1)
+        raw_hdr.addWidget(self.btn_copy_hist_raw)
+        raw_col.addLayout(raw_hdr)
+        self.hist_raw_view = QPlainTextEdit()
+        self.hist_raw_view.setObjectName("DocViewMuted")
+        self.hist_raw_view.setFrameShape(QFrame.Shape.NoFrame)
+        self.hist_raw_view.setReadOnly(True)
+        self.hist_raw_view.setPlaceholderText("Распознанный текст…")
+        raw_col.addWidget(self.hist_raw_view, 1)
+
+        self._hist_final_box = QWidget()
+        final_col = QVBoxLayout(self._hist_final_box)
+        final_col.setContentsMargins(0, 0, 0, 0)
+        final_col.setSpacing(4)
+        final_hdr = QHBoxLayout()
+        final_lbl = QLabel("Готовый текст")
+        final_lbl.setObjectName("SubLabel")
+        self.btn_copy_hist_final = QPushButton("Копировать итог")
+        self.btn_copy_hist_final.setObjectName("GhostBtn")
+        self.btn_copy_hist_final.setEnabled(False)
+        self.btn_copy_hist_final.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_copy_hist_final.clicked.connect(
+            lambda: self.copy_text_requested.emit(self.hist_final_view.toPlainText())
+        )
+        final_hdr.addWidget(final_lbl)
+        final_hdr.addStretch(1)
+        final_hdr.addWidget(self.btn_copy_hist_final)
+        final_col.addLayout(final_hdr)
+        self.hist_final_view = QPlainTextEdit()
+        self.hist_final_view.setObjectName("DocView")
+        self.hist_final_view.setFrameShape(QFrame.Shape.NoFrame)
+        self.hist_final_view.setReadOnly(True)
+        self.hist_final_view.setPlaceholderText("Готовый текст…")
+        final_col.addWidget(self.hist_final_view, 1)
+
+        tx_row.addWidget(self._hist_raw_box, 1)
+        tx_row.addWidget(self._hist_final_box, 1)
+        dl.addLayout(tx_row, 1)
+        lay.addWidget(detail, 1)
+        return page
+
+    # ---------- Page 2: Files & Subtitles ----------
+    def _build_files_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("PageBody")
+        outer = QHBoxLayout(page)
+        outer.setContentsMargins(24, 18, 24, 16)
+
+        box = QWidget()
+        box.setObjectName("PageBody")
+        box.setMaximumWidth(1040)
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
+
+        hdr = QHBoxLayout()
+        title = QLabel("Файлы и субтитры (SRT / ASS)")
+        title.setObjectName("SectionTitle")
+        hdr.addWidget(title)
+        hdr.addStretch(1)
         btn_add = QPushButton("Добавить файлы…")
+        btn_add.setObjectName("PrimaryBtn")
+        btn_add.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_add.clicked.connect(self._add_media_files)
-        btn_rm = QPushButton("Убрать выбранные")
+        btn_rm = QPushButton("Убрать")
+        btn_rm.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_rm.clicked.connect(self._remove_selected_media)
-        btn_clr = QPushButton("Очистить список")
+        btn_clr = QPushButton("Очистить")
+        btn_clr.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_clr.clicked.connect(lambda: self.files_list.clear())
-        top_btns.addWidget(btn_add)
-        top_btns.addWidget(btn_rm)
-        top_btns.addWidget(btn_clr)
-        top_btns.addStretch(1)
-        lay.addLayout(top_btns)
+        hdr.addWidget(btn_add)
+        hdr.addWidget(btn_rm)
+        hdr.addWidget(btn_clr)
+        lay.addLayout(hdr)
 
         self.files_list = QListWidget()
         self.files_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.files_list.setMaximumHeight(170)
+        self.files_list.setMaximumHeight(160)
         lay.addWidget(self.files_list)
 
         opts = QFrame()
         opts.setObjectName("Card")
         ol = QFormLayout(opts)
         ol.setContentsMargins(16, 14, 16, 14)
+        ol.setSpacing(10)
 
         self.files_preset_combo = QComboBox()
         ol.addRow("Пресет перевода:", self.files_preset_combo)
@@ -486,6 +848,7 @@ class MainWindow(QMainWindow):
         act_row = QHBoxLayout()
         self.btn_files_start = QPushButton("Обработать файлы")
         self.btn_files_start.setObjectName("PrimaryBtn")
+        self.btn_files_start.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_files_start.clicked.connect(self._emit_files_start)
         self.files_progress = QProgressBar()
         self.files_progress.setValue(0)
@@ -497,137 +860,24 @@ class MainWindow(QMainWindow):
         self.files_log.setReadOnly(True)
         self.files_log.setPlaceholderText("Лог обработки…")
         lay.addWidget(self.files_log, 1)
-        return page
 
-    # ---------- Page 2: History ----------
-    def _build_history_page(self) -> QWidget:
-        page = QWidget()
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(24, 22, 24, 22)
-        lay.setSpacing(12)
-
-        hdr = QHBoxLayout()
-        title = QLabel("История записей (только текст)")
-        title.setObjectName("SectionTitle")
-        self.hist_count_lbl = QLabel("Записей: 0")
-        self.hist_count_lbl.setObjectName("MutedText")
-        hdr.addWidget(title)
-        hdr.addSpacing(10)
-        hdr.addWidget(self.hist_count_lbl)
-        hdr.addStretch(1)
-        btn_del = QPushButton("Удалить выбранные")
-        btn_del.clicked.connect(self._delete_selected_history)
-        btn_clear = QPushButton("Очистить всё")
-        btn_clear.setObjectName("DangerBtn")
-        btn_clear.clicked.connect(self._clear_all_history)
-        hdr.addWidget(btn_del)
-        hdr.addWidget(btn_clear)
-        lay.addLayout(hdr)
-
-        self.hist_search = QLineEdit()
-        self.hist_search.setClearButtonEnabled(True)
-        self.hist_search.setPlaceholderText("Поиск по тексту, результату, пресету или модели…")
-        self.hist_search.textChanged.connect(self._filter_history_table)
-        lay.addWidget(self.hist_search)
-
-        self.hist_table = QTableWidget(0, 4)
-        self.hist_table.setHorizontalHeaderLabels(["Время", "Режим", "Распознано", "Готовый текст"])
-        self.hist_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.hist_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.hist_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.hist_table.setAlternatingRowColors(True)
-        self.hist_table.setShowGrid(False)
-        self.hist_table.setWordWrap(False)
-        self.hist_table.verticalHeader().setVisible(False)
-        self.hist_table.verticalHeader().setDefaultSectionSize(34)
-        self.hist_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        self.hist_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self.hist_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.hist_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self.hist_table.itemSelectionChanged.connect(self._on_history_selection)
-        self.hist_table.cellDoubleClicked.connect(self._on_history_double_clicked)
-        lay.addWidget(self.hist_table, 2)
-
-        detail = QFrame()
-        detail.setObjectName("Card")
-        dl = QVBoxLayout(detail)
-        dl.setContentsMargins(14, 12, 14, 12)
-        dl.setSpacing(8)
-
-        self.hist_meta_lbl = QLabel("Выберите запись в таблице (двойной клик — копировать итог).")
-        self.hist_meta_lbl.setObjectName("MutedText")
-        self.hist_meta_lbl.setWordWrap(True)
-        dl.addWidget(self.hist_meta_lbl)
-
-        d_row = QHBoxLayout()
-        self.hist_rerun_combo = QComboBox()
-        self.hist_save_as_new = QCheckBox("Сохранить как новую запись")
-        self.hist_save_as_new.setToolTip(
-            "Если включено — при перепрогоне создаётся отдельная запись, а исходная остаётся в истории."
-        )
-        self.btn_hist_rerun = QPushButton("Перевести заново")
-        self.btn_hist_rerun.setObjectName("PrimaryBtn")
-        self.btn_hist_rerun.setEnabled(False)
-        self.btn_hist_rerun.clicked.connect(self._rerun_selected_history)
-        d_row.addWidget(QLabel("Перепрогнать:"))
-        d_row.addWidget(self.hist_rerun_combo)
-        d_row.addWidget(self.hist_save_as_new)
-        d_row.addStretch(1)
-        d_row.addWidget(self.btn_hist_rerun)
-        dl.addLayout(d_row)
-
-        tx_row = QHBoxLayout()
-        tx_row.setSpacing(12)
-
-        raw_col = QVBoxLayout()
-        raw_col.setSpacing(4)
-        raw_hdr = QHBoxLayout()
-        raw_lbl = QLabel("Исходное распознавание")
-        raw_lbl.setStyleSheet("font-weight: 600;")
-        self.btn_copy_hist_raw = QPushButton("Копировать")
-        self.btn_copy_hist_raw.setEnabled(False)
-        self.btn_copy_hist_raw.clicked.connect(
-            lambda: self.copy_text_requested.emit(self.hist_raw_view.toPlainText())
-        )
-        raw_hdr.addWidget(raw_lbl)
-        raw_hdr.addStretch(1)
-        raw_hdr.addWidget(self.btn_copy_hist_raw)
-        raw_col.addLayout(raw_hdr)
-        self.hist_raw_view = QPlainTextEdit()
-        self.hist_raw_view.setReadOnly(True)
-        self.hist_raw_view.setPlaceholderText("Распознанный текст…")
-        raw_col.addWidget(self.hist_raw_view)
-
-        final_col = QVBoxLayout()
-        final_col.setSpacing(4)
-        final_hdr = QHBoxLayout()
-        final_lbl = QLabel("Готовый текст")
-        final_lbl.setStyleSheet("font-weight: 600;")
-        self.btn_copy_hist_final = QPushButton("Копировать итог")
-        self.btn_copy_hist_final.setEnabled(False)
-        self.btn_copy_hist_final.clicked.connect(
-            lambda: self.copy_text_requested.emit(self.hist_final_view.toPlainText())
-        )
-        final_hdr.addWidget(final_lbl)
-        final_hdr.addStretch(1)
-        final_hdr.addWidget(self.btn_copy_hist_final)
-        final_col.addLayout(final_hdr)
-        self.hist_final_view = QPlainTextEdit()
-        self.hist_final_view.setReadOnly(True)
-        self.hist_final_view.setPlaceholderText("Готовый текст…")
-        final_col.addWidget(self.hist_final_view)
-
-        tx_row.addLayout(raw_col, 1)
-        tx_row.addLayout(final_col, 1)
-        dl.addLayout(tx_row)
-        lay.addWidget(detail, 1)
+        outer.addStretch(1)
+        outer.addWidget(box, 100)
+        outer.addStretch(1)
         return page
 
     # ---------- Page 3: Presets ----------
     def _build_presets_page(self) -> QWidget:
         page = QWidget()
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(24, 22, 24, 22)
+        page.setObjectName("PageBody")
+        outer = QHBoxLayout(page)
+        outer.setContentsMargins(24, 18, 24, 16)
+
+        box = QWidget()
+        box.setObjectName("PageBody")
+        box.setMaximumWidth(1040)
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
 
         hdr = QHBoxLayout()
@@ -636,14 +886,17 @@ class MainWindow(QMainWindow):
         hdr.addWidget(title)
         hdr.addStretch(1)
         btn_new = QPushButton("Новый пресет")
+        btn_new.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_new.clicked.connect(self._new_preset)
         btn_reset = QPushButton("Сбросить по умолчанию")
+        btn_reset.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_reset.clicked.connect(self._reset_presets)
         hdr.addWidget(btn_new)
         hdr.addWidget(btn_reset)
         lay.addLayout(hdr)
 
         body = QHBoxLayout()
+        body.setSpacing(14)
         self.preset_list = QListWidget()
         self.preset_list.setFixedWidth(240)
         self.preset_list.currentRowChanged.connect(self._load_preset_editor)
@@ -652,7 +905,8 @@ class MainWindow(QMainWindow):
         ed = QFrame()
         ed.setObjectName("Card")
         fl = QFormLayout(ed)
-        fl.setContentsMargins(16, 14, 16, 14)
+        fl.setContentsMargins(18, 16, 18, 16)
+        fl.setSpacing(10)
 
         self.pe_name = QLineEdit()
         self.pe_short = QLineEdit()
@@ -667,11 +921,11 @@ class MainWindow(QMainWindow):
         self.pe_temp = QDoubleSpinBox()
         self.pe_temp.setRange(0.0, 1.5)
         self.pe_temp.setSingleStep(0.05)
-        self.pe_use_dict = QCheckBox("Применять Custom Dictionary")
+        self.pe_use_dict = QCheckBox("Применять словарь замен")
         self.pe_use_llm = QCheckBox("Обрабатывать через LLM")
         self.pe_is_sub = QCheckBox("Режим субтитров (JSON batch)")
         self.pe_prompt = QPlainTextEdit()
-        self.pe_prompt.setMinimumHeight(170)
+        self.pe_prompt.setMinimumHeight(160)
 
         fl.addRow("Название:", self.pe_name)
         fl.addRow("Короткая метка (HUD):", self.pe_short)
@@ -686,9 +940,11 @@ class MainWindow(QMainWindow):
         pbtns = QHBoxLayout()
         btn_save_p = QPushButton("Сохранить пресет")
         btn_save_p.setObjectName("PrimaryBtn")
+        btn_save_p.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_save_p.clicked.connect(self._save_current_preset)
         btn_del_p = QPushButton("Удалить пресет")
         btn_del_p.setObjectName("DangerBtn")
+        btn_del_p.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_del_p.clicked.connect(self._delete_current_preset)
         pbtns.addWidget(btn_save_p)
         pbtns.addWidget(btn_del_p)
@@ -697,23 +953,36 @@ class MainWindow(QMainWindow):
 
         body.addWidget(ed, 1)
         lay.addLayout(body, 1)
+
+        outer.addStretch(1)
+        outer.addWidget(box, 100)
+        outer.addStretch(1)
         return page
 
     # ---------- Page 4: Custom Dictionary ----------
     def _build_dictionary_page(self) -> QWidget:
         page = QWidget()
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(24, 22, 24, 22)
+        page.setObjectName("PageBody")
+        outer = QHBoxLayout(page)
+        outer.setContentsMargins(24, 18, 24, 16)
+
+        box = QWidget()
+        box.setObjectName("PageBody")
+        box.setMaximumWidth(1040)
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
 
         hdr = QHBoxLayout()
-        title = QLabel("Custom Dictionary (словарь замен)")
+        title = QLabel("Словарь замен")
         title.setObjectName("SectionTitle")
         hdr.addWidget(title)
         hdr.addStretch(1)
         btn_imp = QPushButton("Импорт JSON")
+        btn_imp.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_imp.clicked.connect(self._import_dict)
         btn_exp = QPushButton("Экспорт JSON")
+        btn_exp.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_exp.clicked.connect(self._export_dict)
         hdr.addWidget(btn_imp)
         hdr.addWidget(btn_exp)
@@ -722,7 +991,8 @@ class MainWindow(QMainWindow):
         add_card = QFrame()
         add_card.setObjectName("Card")
         al = QHBoxLayout(add_card)
-        al.setContentsMargins(14, 12, 14, 12)
+        al.setContentsMargins(14, 10, 14, 10)
+        al.setSpacing(8)
         self.dict_heard_edit = QLineEdit()
         self.dict_heard_edit.setPlaceholderText("Когда слышит (через запятую): чикауке, чекаут")
         self.dict_rep_edit = QLineEdit()
@@ -730,6 +1000,7 @@ class MainWindow(QMainWindow):
         self.dict_case_chk = QCheckBox("Регистр")
         btn_add_rule = QPushButton("Добавить")
         btn_add_rule.setObjectName("PrimaryBtn")
+        btn_add_rule.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_add_rule.clicked.connect(self._add_dict_rule)
         al.addWidget(self.dict_heard_edit, 2)
         al.addWidget(self.dict_rep_edit, 1)
@@ -739,6 +1010,10 @@ class MainWindow(QMainWindow):
 
         self.dict_table = QTableWidget(0, 4)
         self.dict_table.setHorizontalHeaderLabels(["Вкл", "Варианты распознавания", "Замена", "Регистр"])
+        self.dict_table.setAlternatingRowColors(True)
+        self.dict_table.setShowGrid(False)
+        self.dict_table.verticalHeader().setVisible(False)
+        self.dict_table.verticalHeader().setDefaultSectionSize(36)
         self.dict_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.dict_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.dict_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
@@ -760,7 +1035,8 @@ class MainWindow(QMainWindow):
         test_card = QFrame()
         test_card.setObjectName("Card")
         tl = QVBoxLayout(test_card)
-        tl.setContentsMargins(14, 10, 14, 10)
+        tl.setContentsMargins(14, 10, 14, 12)
+        tl.setSpacing(6)
         tl.addWidget(QLabel("Проверка замен в реальном времени:"))
         self.dict_test_in = QLineEdit()
         self.dict_test_in.setPlaceholderText("Введите фразу, например: в чикауке упала фетка на prot")
@@ -770,6 +1046,10 @@ class MainWindow(QMainWindow):
         tl.addWidget(self.dict_test_in)
         tl.addWidget(self.dict_test_out)
         lay.addWidget(test_card)
+
+        outer.addStretch(1)
+        outer.addWidget(box, 100)
+        outer.addStretch(1)
         return page
 
     # ---------- Page 5: Settings ----------
@@ -780,74 +1060,103 @@ class MainWindow(QMainWindow):
         inner = QWidget()
         inner.setObjectName("PageBody")
         scroll.viewport().setObjectName("PageBody")
-        lay = QVBoxLayout(inner)
-        lay.setContentsMargins(24, 22, 24, 22)
+
+        outer = QHBoxLayout(inner)
+        outer.setContentsMargins(24, 18, 24, 22)
+
+        col = QWidget()
+        col.setObjectName("PageBody")
+        col.setMaximumWidth(860)
+        lay = QVBoxLayout(col)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(14)
 
+        hdr = QHBoxLayout()
         title = QLabel("Настройки")
         title.setObjectName("SectionTitle")
-        lay.addWidget(title)
+        btn_save_top = QPushButton("Сохранить настройки")
+        btn_save_top.setObjectName("PrimaryBtn")
+        btn_save_top.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_save_top.clicked.connect(self._save_settings)
+        hdr.addWidget(title)
+        hdr.addStretch(1)
+        hdr.addWidget(btn_save_top)
+        lay.addLayout(hdr)
 
-        # LLM card
-        llm_card = QFrame()
-        llm_card.setObjectName("Card")
-        lf = QFormLayout(llm_card)
-        lf.setContentsMargins(16, 14, 16, 14)
+        # Group 1: Daily UX & Microphone (most frequent settings first)
+        lbl_ux = QLabel("Управление и микрофон")
+        lbl_ux.setObjectName("SubLabel")
+        lay.addWidget(lbl_ux)
 
-        self.st_llama_exe = QLineEdit()
-        self.st_llm_model = QComboBox()
-        self.st_llm_model.setEditable(True)
-        btn_browse_model = QPushButton("Файл…")
-        btn_browse_model.clicked.connect(self._browse_llm_model)
-        mrow = QHBoxLayout()
-        mrow.addWidget(self.st_llm_model, 1)
-        mrow.addWidget(btn_browse_model)
-
-        self.st_llm_backend = QComboBox()
-        self.st_llm_backend.addItem("CPU (0 VRAM, рекомендуется при занятой GPU)", "cpu")
-        self.st_llm_backend.addItem("Vulkan (GPU: NVIDIA / AMD / Intel)", "vulkan")
-        self.st_llm_model_kind = QComboBox()
-        self.st_llm_model_kind.addItem("Автоопределение по имени файла", "auto")
-        self.st_llm_model_kind.addItem("Переводчик (HY-MT / TranslateGemma)", "mt")
-        self.st_llm_model_kind.addItem("Универсальная (Instruct LLM)", "instruct")
-        self.st_llm_host = QLineEdit()
-        self.st_llm_port = QSpinBox()
-        self.st_llm_port.setRange(1024, 65535)
-        self.st_llm_port.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
-        self.st_llm_port.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self.st_llm_threads = QSpinBox()
-        self.st_llm_threads.setRange(1, 64)
-        self.st_llm_threads.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
-        self.st_llm_threads.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self.st_llm_ctx = QSpinBox()
-        self.st_llm_ctx.setRange(512, 32768)
-        self.st_llm_ctx.setSingleStep(512)
-        self.st_llm_ctx.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
-        self.st_llm_ctx.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self.st_llm_autostart = QCheckBox(
-            "Автоматически запускать llama-server при старте, если он ещё не запущен"
+        ux_card = QFrame()
+        ux_card.setObjectName("Card")
+        uf = QFormLayout(ux_card)
+        uf.setContentsMargins(18, 14, 18, 14)
+        uf.setSpacing(10)
+        self.st_theme = QComboBox()
+        self.st_theme.addItem("Тёмная (Obsidian + Amber)", "dark")
+        self.st_theme.addItem("Светлая (Warm Paper + Tangerine)", "light")
+        self.st_hotkey = QLineEdit()
+        self.st_hotkey.setPlaceholderText("<alt>+<win>")
+        self.btn_hotkey_capture = QPushButton("Записать клавиши")
+        self.btn_hotkey_capture.setCheckable(True)
+        self.btn_hotkey_capture.setToolTip(
+            "Нажмите и сразу зажмите нужное сочетание на клавиатуре (Esc — отмена)"
         )
-        self.st_local_only = QCheckBox(
-            "Только локальная сеть (local_only: блокировать внешние API-адреса)"
-        )
+        self.btn_hotkey_capture.clicked.connect(self._on_hotkey_capture_clicked)
+        hotkey_row = QHBoxLayout()
+        hotkey_row.addWidget(self.st_hotkey, 1)
+        hotkey_row.addWidget(self.btn_hotkey_capture)
+        self.st_mic = QComboBox()
+        mic_row = QHBoxLayout()
+        mic_row.addWidget(self.st_mic, 1)
+        self.btn_mic_refresh = QPushButton("Обновить")
+        self.btn_mic_refresh.clicked.connect(self._on_mic_refresh_clicked)
+        self.btn_mic_test = QPushButton("Тест микрофона")
+        self.btn_mic_test.setCheckable(True)
+        self.btn_mic_test.clicked.connect(self._on_mic_test_clicked)
+        mic_row.addWidget(self.btn_mic_refresh)
+        mic_row.addWidget(self.btn_mic_test)
 
-        lf.addRow("llama-server.exe:", self.st_llama_exe)
-        lf.addRow("GGUF модель:", mrow)
-        lf.addRow("LLM backend:", self.st_llm_backend)
-        lf.addRow("Тип модели:", self.st_llm_model_kind)
-        lf.addRow("Host:", self.st_llm_host)
-        lf.addRow("Port:", self.st_llm_port)
-        lf.addRow("Потоки CPU:", self.st_llm_threads)
-        lf.addRow("Контекст:", self.st_llm_ctx)
-        lf.addRow("", self.st_llm_autostart)
-        lf.addRow("", self.st_local_only)
-        lay.addWidget(llm_card)
+        self.mic_level_bar = QProgressBar()
+        self.mic_level_bar.setRange(0, 100)
+        self.mic_level_bar.setValue(0)
+        self.mic_level_bar.setFormat("%p%")
+        self.mic_test_lbl = QLabel("Нажмите «Тест микрофона» и скажите пару слов.")
+        self.mic_test_lbl.setObjectName("MutedText")
 
-        # ASR card
+        self.st_autopaste = QCheckBox("Автовставка Ctrl+V (результат остаётся в буфере)")
+        self.st_sound_feedback = QCheckBox("Короткий звуковой сигнал при старте и остановке записи")
+        self.st_live_preview = QCheckBox("Живой предпросмотр речи во время записи (на лету)")
+        self.st_paste_delay = QSpinBox()
+        self.st_paste_delay.setRange(0, 1500)
+        self.st_paste_delay.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.st_paste_delay.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.st_show_overlay = QCheckBox("Показывать плавающий HUD-оверлей")
+        self.st_start_min = QCheckBox("Запускать свёрнутым в трей")
+        uf.addRow("Тема интерфейса:", self.st_theme)
+        uf.addRow("Глобальный хоткей:", hotkey_row)
+        uf.addRow("Микрофон:", mic_row)
+        uf.addRow("Уровень сигнала:", self.mic_level_bar)
+        uf.addRow("", self.mic_test_lbl)
+        uf.addRow("Задержка перед Ctrl+V (мс):", self.st_paste_delay)
+        uf.addRow("", self.st_autopaste)
+        uf.addRow("", self.st_sound_feedback)
+        uf.addRow("", self.st_live_preview)
+        uf.addRow("", self.st_show_overlay)
+        uf.addRow("", self.st_start_min)
+        lay.addWidget(ux_card)
+
+        # Group 2: ASR & Models
+        lbl_asr = QLabel("Распознавание речи (ASR)")
+        lbl_asr.setObjectName("SubLabel")
+        lay.addWidget(lbl_asr)
+
         asr_card = QFrame()
         asr_card.setObjectName("Card")
         af = QFormLayout(asr_card)
-        af.setContentsMargins(16, 14, 16, 14)
+        af.setContentsMargins(18, 14, 18, 14)
+        af.setSpacing(10)
         self._asr_form = af
         self.st_asr_provider = QComboBox()
         self.st_asr_provider.addItem("Авто (GigaAM RU+EN · Parakeet UK/EU · Whisper BE/JA/ZH)", "auto")
@@ -860,12 +1169,14 @@ class MainWindow(QMainWindow):
         self.st_asr_auto_default.addItem("GigaAM v4 e2e (RU + EN)", "gigaam")
         self.st_asr_route_hint = QLabel()
         self.st_asr_route_hint.setWordWrap(True)
-        self.st_asr_route_hint.setObjectName("Muted")
+        self.st_asr_route_hint.setObjectName("MutedText")
         asr_actions_row = QHBoxLayout()
         self.btn_manage_models = QPushButton("Управление моделями…")
+        self.btn_manage_models.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_manage_models.clicked.connect(self.model_manager_requested.emit)
-        self.btn_toggle_asr_paths = QPushButton("Пути к моделям ⌄")
+        self.btn_toggle_asr_paths = QPushButton("Пути к моделям")
         self.btn_toggle_asr_paths.setCheckable(True)
+        self.btn_toggle_asr_paths.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_toggle_asr_paths.toggled.connect(self._on_toggle_asr_paths)
         asr_actions_row.addWidget(self.btn_manage_models)
         asr_actions_row.addWidget(self.btn_toggle_asr_paths)
@@ -912,70 +1223,76 @@ class MainWindow(QMainWindow):
             sig.connect(self._refresh_asr_settings_ui)
         lay.addWidget(asr_card)
 
-        # UX card
-        ux_card = QFrame()
-        ux_card.setObjectName("Card")
-        uf = QFormLayout(ux_card)
-        uf.setContentsMargins(16, 14, 16, 14)
-        self.st_theme = QComboBox()
-        self.st_theme.addItem("Тёмная (Obsidian + Amber)", "dark")
-        self.st_theme.addItem("Светлая (Warm Paper + Tangerine)", "light")
-        self.st_hotkey = QLineEdit()
-        self.st_hotkey.setPlaceholderText("<alt>+<win>")
-        self.btn_hotkey_capture = QPushButton("Записать клавиши")
-        self.btn_hotkey_capture.setCheckable(True)
-        self.btn_hotkey_capture.setToolTip(
-            "Нажмите и сразу зажмите нужное сочетание на клавиатуре (Esc — отмена)"
+        # Group 3: Translator (llama.cpp)
+        lbl_llm = QLabel("Офлайн-переводчик (llama.cpp)")
+        lbl_llm.setObjectName("SubLabel")
+        lay.addWidget(lbl_llm)
+
+        llm_card = QFrame()
+        llm_card.setObjectName("Card")
+        lf = QFormLayout(llm_card)
+        lf.setContentsMargins(18, 14, 18, 14)
+        lf.setSpacing(10)
+
+        self.st_llama_exe = QLineEdit()
+        self.st_llm_model = QComboBox()
+        self.st_llm_model.setEditable(True)
+        btn_browse_model = QPushButton("Файл…")
+        btn_browse_model.clicked.connect(self._browse_llm_model)
+        mrow = QHBoxLayout()
+        mrow.addWidget(self.st_llm_model, 1)
+        mrow.addWidget(btn_browse_model)
+
+        self.st_llm_backend = QComboBox()
+        self.st_llm_backend.addItem("CPU (0 VRAM, рекомендуется при занятой GPU)", "cpu")
+        self.st_llm_backend.addItem("Vulkan (GPU: NVIDIA / AMD / Intel)", "vulkan")
+        self.st_llm_model_kind = QComboBox()
+        self.st_llm_model_kind.addItem("Автоопределение по имени файла", "auto")
+        self.st_llm_model_kind.addItem("Переводчик (HY-MT / TranslateGemma)", "mt")
+        self.st_llm_model_kind.addItem("Универсальная (Instruct LLM)", "instruct")
+        self.st_llm_host = QLineEdit()
+        self.st_llm_port = QSpinBox()
+        self.st_llm_port.setRange(1024, 65535)
+        self.st_llm_port.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.st_llm_port.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.st_llm_threads = QSpinBox()
+        self.st_llm_threads.setRange(1, 64)
+        self.st_llm_threads.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.st_llm_threads.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.st_llm_ctx = QSpinBox()
+        self.st_llm_ctx.setRange(512, 32768)
+        self.st_llm_ctx.setSingleStep(512)
+        self.st_llm_ctx.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.st_llm_ctx.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.st_llm_autostart = QCheckBox(
+            "Автоматически запускать llama-server, когда включён перевод"
         )
-        self.btn_hotkey_capture.clicked.connect(self._on_hotkey_capture_clicked)
-        hotkey_row = QHBoxLayout()
-        hotkey_row.addWidget(self.st_hotkey, 1)
-        hotkey_row.addWidget(self.btn_hotkey_capture)
-        self.st_mic = QComboBox()
-        mic_row = QHBoxLayout()
-        mic_row.addWidget(self.st_mic, 1)
-        self.btn_mic_refresh = QPushButton("Обновить")
-        self.btn_mic_refresh.clicked.connect(self._on_mic_refresh_clicked)
-        self.btn_mic_test = QPushButton("Тест микрофона")
-        self.btn_mic_test.setCheckable(True)
-        self.btn_mic_test.clicked.connect(self._on_mic_test_clicked)
-        mic_row.addWidget(self.btn_mic_refresh)
-        mic_row.addWidget(self.btn_mic_test)
+        self.st_local_only = QCheckBox(
+            "Только локальная сеть (local_only: блокировать внешние API-адреса)"
+        )
 
-        self.mic_level_bar = QProgressBar()
-        self.mic_level_bar.setRange(0, 100)
-        self.mic_level_bar.setValue(0)
-        self.mic_level_bar.setFormat("%p%")
-        self.mic_test_lbl = QLabel("Нажмите «Тест микрофона» и скажите пару слов.")
-        self.mic_test_lbl.setObjectName("MutedText")
-
-        self.st_autopaste = QCheckBox("Автовставка Ctrl+V (результат остаётся в буфере)")
-        self.st_sound_feedback = QCheckBox("Короткий звуковой сигнал при старте и остановке записи")
-        self.st_live_preview = QCheckBox("Живой предпросмотр речи во время записи (на лету)")
-        self.st_paste_delay = QSpinBox()
-        self.st_paste_delay.setRange(0, 1500)
-        self.st_paste_delay.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
-        self.st_paste_delay.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self.st_show_overlay = QCheckBox("Показывать плавающий HUD-оверлей")
-        self.st_start_min = QCheckBox("Запускать свёрнутым в трей")
-        uf.addRow("Тема интерфейса:", self.st_theme)
-        uf.addRow("Глобальный хоткей (Toggle):", hotkey_row)
-        uf.addRow("Микрофон:", mic_row)
-        uf.addRow("Уровень сигнала:", self.mic_level_bar)
-        uf.addRow("", self.mic_test_lbl)
-        uf.addRow("Задержка перед Ctrl+V (мс):", self.st_paste_delay)
-        uf.addRow("", self.st_autopaste)
-        uf.addRow("", self.st_sound_feedback)
-        uf.addRow("", self.st_live_preview)
-        uf.addRow("", self.st_show_overlay)
-        uf.addRow("", self.st_start_min)
-        lay.addWidget(ux_card)
+        lf.addRow("llama-server.exe:", self.st_llama_exe)
+        lf.addRow("GGUF модель:", mrow)
+        lf.addRow("LLM backend:", self.st_llm_backend)
+        lf.addRow("Тип модели:", self.st_llm_model_kind)
+        lf.addRow("Host:", self.st_llm_host)
+        lf.addRow("Port:", self.st_llm_port)
+        lf.addRow("Потоки CPU:", self.st_llm_threads)
+        lf.addRow("Контекст:", self.st_llm_ctx)
+        lf.addRow("", self.st_llm_autostart)
+        lf.addRow("", self.st_local_only)
+        lay.addWidget(llm_card)
 
         btn_save = QPushButton("Сохранить настройки")
         btn_save.setObjectName("PrimaryBtn")
+        btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_save.clicked.connect(self._save_settings)
         lay.addWidget(btn_save, alignment=Qt.AlignmentFlag.AlignLeft)
         lay.addStretch(1)
+
+        outer.addStretch(1)
+        outer.addWidget(col, 100)
+        outer.addStretch(1)
 
         # Block mouse-wheel scrolling from silently changing numbers or dropdowns in Settings
         for w in (
@@ -998,14 +1315,39 @@ class MainWindow(QMainWindow):
         scroll.setWidget(inner)
         return scroll
 
-    # ---------- Sync helpers ----------
+    # ---------- Theme & Icon Sync ----------
+    def _refresh_action_icons(self) -> None:
+        pal = get_palette(self._theme)
+        self.btn_theme_toggle.setIcon(
+            make_icon("sun" if self._theme == "dark" else "moon", pal.text_secondary, 15)
+        )
+        self._arrow_lbl.setPixmap(make_icon("arrow_right", pal.text_muted, 13).pixmap(13, 13))
+        self.btn_show_raw.setIcon(make_icon("eye", pal.text_secondary, 14))
+        self.btn_copy_last.setIcon(make_icon("copy", pal.text_secondary, 14))
+        rec_icon = "stop" if self._dictation_state == "recording" else "mic"
+        rec_color = "#FFFFFF" if self._dictation_state == "recording" else pal.accent_text
+        self.btn_record.setIcon(make_icon(rec_icon, rec_color, 14))
+
+    def _update_record_button_text(self) -> None:
+        hk = _format_hotkey_label(self._settings.hotkey)
+        if self._dictation_state == "recording":
+            self.btn_record.setText("Остановить")
+        elif self._dictation_state == "transcribing":
+            self.btn_record.setText("Распознаю…")
+        elif self._dictation_state == "translating":
+            self.btn_record.setText("Перевожу…")
+        else:
+            self.btn_record.setText(f"Записать · {hk}")
+
     def apply_theme(self, theme: str = "dark") -> None:
         self._theme = "light" if (theme or "").strip().lower() == "light" else "dark"
         pal = get_palette(self._theme)
-        self.btn_theme_toggle.setText("☀" if self._theme == "dark" else "☾")
+        apply_windows_titlebar_theme(self, self._theme)
         self.btn_theme_toggle.setToolTip(
             "Переключить на светлую тему" if self._theme == "dark" else "Переключить на тёмную тему"
         )
+        self._refresh_nav_icons()
+        self._refresh_action_icons()
         self.dict_test_out.setStyleSheet(f"color: {pal.accent}; padding-top: 2px;")
         self._refresh_asr_settings_ui()
         ti = self.st_theme.findData(self._theme)
@@ -1015,6 +1357,7 @@ class MainWindow(QMainWindow):
             self.st_theme.blockSignals(False)
         if self._last_server_status is not None:
             self.update_server_status(self._last_server_status)
+        self.set_dictation_state(self._dictation_state, self._last_dictation_msg)
         self._apply_mic_label_color()
 
     def _on_theme_toggle_clicked(self) -> None:
@@ -1024,14 +1367,14 @@ class MainWindow(QMainWindow):
 
     def _on_compute_toggled(self, checked: bool) -> None:
         mode = "vulkan" if checked else "cpu"
-        self.btn_compute_toggle.setText("Режим: GPU" if checked else "Режим: CPU")
+        self.btn_compute_toggle.setText("GPU · Vulkan" if checked else "CPU · 0 VRAM")
         self.compute_mode_changed.emit(mode)
 
     def sync_compute_button(self, backend: str) -> None:
         is_gpu = (backend or "cpu").strip().lower() == "vulkan"
         self.btn_compute_toggle.blockSignals(True)
         self.btn_compute_toggle.setChecked(is_gpu)
-        self.btn_compute_toggle.setText("Режим: GPU" if is_gpu else "Режим: CPU")
+        self.btn_compute_toggle.setText("GPU · Vulkan" if is_gpu else "CPU · 0 VRAM")
         self.btn_compute_toggle.blockSignals(False)
 
     def _apply_mic_label_color(self) -> None:
@@ -1042,91 +1385,111 @@ class MainWindow(QMainWindow):
             color = pal.warn_fg
         else:
             color = pal.text_muted
-        self.status_mic_lbl.setStyleSheet(f"color: {color}; font-size: 12px;")
+        self.status_mic_lbl.setStyleSheet(f"color: {color}; font-size: 11.5px;")
 
     def update_server_status(self, st: ServerStatus) -> None:
         self._last_server_status = st
         pal = get_palette(self._theme)
         if st.state == "ready_external":
-            badge, sym, color = "Внешний", "◇", pal.external_fg
-            hint = "Работает через уже запущенный переводчик на этом ПК (при выходе мы его не закроем)."
+            badge, sym, color = "внешний", "◇", pal.external_fg
+            hint = "Подключён к внешнему серверу на этом ПК (при выходе не закрываем)."
         elif st.state == "ready_owned":
-            badge, sym, color = "Включён", "●", pal.ok_fg
-            hint = "Переводчик готов к работе."
+            badge, sym, color = "готов", "●", pal.ok_fg
+            hint = "Локальный переводчик готов к работе."
         elif st.state == "starting":
-            badge, sym, color = "Загрузка…", "◐", pal.warn_fg
-            hint = "Загружаю модель перевода — это займёт пару секунд…"
+            badge, sym, color = "загрузка…", "◐", pal.warn_fg
+            hint = "Загружаю модель перевода…"
         elif st.state == "error":
-            badge, sym, color = "Ошибка", "▲", pal.err_fg
+            badge, sym, color = "ошибка", "▲", pal.err_fg
             hint = st.message or "Не удалось запустить переводчик."
         else:
-            badge, sym, color = "Выключен", "○", pal.idle_fg
-            hint = "Выключен (включается автоматически, когда нужна галочка «Переводить»)."
+            badge, sym, color = "выкл", "○", pal.idle_fg
+            hint = "Выключен (включается автоматически, когда активен «Перевод»)."
 
-        self.srv_badge.setText(f"{sym} {badge}")
-        self.srv_badge.setStyleSheet(
-            f"background: {pal.badge_bg}; border: 1.5px solid {color}; color: {color}; "
-            "border-radius: 10px; padding: 2px 10px; font-size: 12px; font-weight: 600;"
-        )
-        # Keep the translator bar calm when stopped; highlight subtly only when active or errored
-        want_accent = st.state in ("ready_owned", "ready_external", "starting") or self.mode_translate_chk.isChecked()
-        new_obj = "AccentCard" if want_accent else "Card"
-        if self.srv_card.objectName() != new_obj:
-            self.srv_card.setObjectName(new_obj)
-            self.srv_card.style().unpolish(self.srv_card)
-            self.srv_card.style().polish(self.srv_card)
+        self.srv_badge.setText(f"{sym} Переводчик: {badge}")
+        self.srv_badge.setToolTip(hint)
+        self.srv_badge.setStyleSheet(f"color: {color}; font-size: 11.5px; font-weight: 500;")
+
         if st.state == "error":
             self._set_srv_expanded(True)
 
         self.btn_srv_quick_start.setVisible(st.state in ("stopped", "error") and not self._srv_expanded)
 
         model_info = f"Модель: {st.active_model}" if st.active_model else ""
-        tech = " · ".join(x for x in (model_info, st.base_url) if x)
-        self.srv_info.setText(f"{hint}\n{tech}" if tech else hint)
-        self.sidebar_server_lbl.setText(f"{sym} Переводчик: {badge.lower()}")
-        self.sidebar_server_lbl.setToolTip(f"Переводчик: {badge}")
-        self.sidebar_server_lbl.setStyleSheet(f"color: {color}; font-size: 12px; font-weight: 600;")
-        # Show only the single relevant action button (no clutter when already running!)
+        tech = " · ".join(x for x in (hint, model_info, st.base_url) if x)
+        self.srv_info.setText(tech)
+
         self.btn_start_srv.setVisible(st.state in ("stopped", "error"))
         self.btn_stop_srv.setVisible(st.we_started and st.state in ("ready_owned", "starting"))
         self.btn_stop_srv.setEnabled(st.we_started and st.state in ("ready_owned", "starting"))
 
     def set_dictation_state(self, state: str, message: str = "") -> None:
-        if state == "recording":
-            self.btn_record.setText("Остановить запись")
-            self.asr_state_lbl.setText(message or "Идёт запись с микрофона…")
+        self._dictation_state = state
+        self._last_dictation_msg = message
+        pal = get_palette(self._theme)
+        is_rec = state == "recording"
+
+        self.btn_record.setProperty("recording", "true" if is_rec else "false")
+        self.btn_record.style().unpolish(self.btn_record)
+        self.btn_record.style().polish(self.btn_record)
+
+        self._doc_card.setProperty("recording", "true" if is_rec else "false")
+        self._doc_card.style().unpolish(self._doc_card)
+        self._doc_card.style().polish(self._doc_card)
+
+        self._update_record_button_text()
+        self._refresh_action_icons()
+
+        if is_rec:
+            self.asr_state_lbl.setText(message or "● Идёт запись с микрофона…")
+            self.asr_state_lbl.setStyleSheet(f"color: {pal.rec_bg}; font-size: 12px; font-weight: 600;")
         elif state == "transcribing":
-            self.btn_record.setText("Распознаю…")
-            self.asr_state_lbl.setText(message or "Превращаю речь в текст…")
+            self.asr_state_lbl.setText(message or "Распознаю речь…")
+            self.asr_state_lbl.setStyleSheet(f"color: {pal.accent_soft_fg}; font-size: 12px; font-weight: 500;")
         elif state == "translating":
-            self.btn_record.setText("Перевожу…")
-            self.asr_state_lbl.setText(message or "Очищаю и перевожу текст…")
+            self.asr_state_lbl.setText(message or "Перевожу текст…")
+            self.asr_state_lbl.setStyleSheet(f"color: {pal.warn_fg}; font-size: 12px; font-weight: 500;")
         elif state == "error":
-            self.btn_record.setText("Начать запись")
             self.asr_state_lbl.setText(message or "Ошибка")
+            self.asr_state_lbl.setStyleSheet(f"color: {pal.err_fg}; font-size: 12px; font-weight: 500;")
         else:
-            self.btn_record.setText("Начать запись")
-            self.asr_state_lbl.setText(message or "Готово к диктовке.")
+            txt = message or "Готово к диктовке"
+            self.asr_state_lbl.setText(txt)
+            if txt.startswith("Готово за"):
+                self.asr_state_lbl.setStyleSheet(
+                    f"color: {pal.ok_fg}; background: {pal.ok_soft}; border-radius: 9px; "
+                    "padding: 2px 9px; font-size: 11.5px; font-weight: 600;"
+                )
+            else:
+                self.asr_state_lbl.setStyleSheet(f"color: {pal.text_secondary}; font-size: 12px;")
 
     def set_last_result(self, entry: HistoryEntry) -> None:
         self.last_raw_edit.setPlainText(entry.raw_text)
         self.last_final_edit.setPlainText(entry.final_text)
+        had_tr = bool(
+            entry.target_lang
+            and entry.target_lang != "same"
+            and entry.raw_text.strip() != entry.final_text.strip()
+        )
+        self._last_entry_had_translation = had_tr
+        self._apply_doc_layout_mode(self.mode_translate_chk.isChecked() or had_tr)
 
     def set_live_preview_text(self, raw_text: str, final_text: str = "") -> None:
         """Show live transcribed (and optionally translated) preview while recording."""
         if raw_text:
             self.last_raw_edit.setPlainText(f"{raw_text} …")
-        if final_text:
-            self.last_final_edit.setPlainText(f"{final_text} …")
+        shown = final_text or raw_text
+        if shown:
+            self.last_final_edit.setPlainText(f"{shown} …")
 
     def set_server_backend_label(self, label: str) -> None:
         if "нет Vulkan" in label:
-            short = "CPU (нет Vulkan-сборки)"
+            short = "CPU (нет Vulkan)"
         elif "Vulkan" in label:
-            short = "на видеокарте (Vulkan)"
+            short = "GPU · Vulkan"
         else:
-            short = "локально · CPU / 0 VRAM"
-        self.srv_title_lbl.setText(f"Переводчик · {short}")
+            short = "CPU · 0 VRAM"
+        self.srv_title_lbl.setText(f"Переводчик ({short})")
         self.srv_title_lbl.setToolTip(f"Технический движок: {label}")
 
     def _toggle_srv_details(self) -> None:
@@ -1134,8 +1497,8 @@ class MainWindow(QMainWindow):
 
     def _set_srv_expanded(self, expanded: bool) -> None:
         self._srv_expanded = bool(expanded)
-        self.srv_details.setVisible(self._srv_expanded)
-        self.btn_srv_expand.setText("Свернуть ⌃" if self._srv_expanded else "Подробнее ⌄")
+        self.srv_card.setVisible(self._srv_expanded)
+        self.btn_srv_expand.setText("Скрыть" if self._srv_expanded else "Подробнее")
         stopped_or_err = self._last_server_status is None or self._last_server_status.state in ("stopped", "error")
         self.btn_srv_quick_start.setVisible(stopped_or_err and not self._srv_expanded)
 
@@ -1159,6 +1522,7 @@ class MainWindow(QMainWindow):
         self.mode_translate_chk.blockSignals(False)
         self.mode_tgt_combo.blockSignals(False)
         self.mode_cleanup_chk.blockSignals(False)
+        self._apply_doc_layout_mode(bool(mode.translate_enabled) or self._last_entry_had_translation)
         self._refresh_mode_hint()
 
     def _refresh_mode_hint(self) -> None:
@@ -1166,20 +1530,24 @@ class MainWindow(QMainWindow):
         tgt = str(self.mode_tgt_combo.currentData() or "en")
         tr = self.mode_translate_chk.isChecked()
         cl = self.mode_cleanup_chk.isChecked()
-        parts: list[str] = []
+        route = describe_asr_route(self._settings, src)
+
+        short_asr = route.split("(")[0].strip() if "(" in route else route
+        self.status_asr_lbl.setText(f"ASR: {short_asr}")
+        self.status_asr_lbl.setToolTip(f"Активный движок распознавания: {route}")
+
+        notes: list[str] = []
         if tr:
             src_lbl = "Auto" if src == "auto" else src.upper()
-            clean_note = " + очистка" if cl else ""
-            parts.append(f"Перевод: {src_lbl} → {tgt.upper()}{clean_note}.")
+            notes.append(f"{src_lbl} → {tgt.upper()}" + (" + очистка" if cl else ""))
         elif cl:
             kind = detect_model_kind(self._settings.llm_model_path, override=self._settings.llm_model_kind)
             if kind == "mt":
-                parts.append("Очистка: быстрый фильтр (0 мс), переводчик не нужен.")
+                notes.append("Быстрая очистка (0 мс)")
         if src in ("be", "ja", "zh") and not self._asr_supports_forced_lang:
-            parts.append("Для BE/JA/ZH подключите Whisper.")
-        route = describe_asr_route(self._settings, src)
-        parts.append(f"ASR: {route}.")
-        self.mode_hint_lbl.setText(" ".join(parts) or "Перевод выкл. → текст останется на языке речи.")
+            notes.append("Для BE/JA/ZH подключите Whisper")
+        self.mode_hint_lbl.setText(" · ".join(notes))
+
         if hasattr(self, "_asr_form"):
             self._refresh_asr_settings_ui()
 
@@ -1202,7 +1570,7 @@ class MainWindow(QMainWindow):
         )
 
     def _on_toggle_asr_paths(self, expanded: bool) -> None:
-        self.btn_toggle_asr_paths.setText("Скрыть пути ⌃" if expanded else "Пути к моделям ⌄")
+        self.btn_toggle_asr_paths.setText("Скрыть пути" if expanded else "Пути к моделям")
         self._refresh_asr_settings_ui()
 
     def _refresh_asr_settings_ui(self, *_args) -> None:
@@ -1244,17 +1612,15 @@ class MainWindow(QMainWindow):
         self.st_asr_route_hint.setText("\n".join(lines))
         pal = get_palette(self._theme)
         self.st_asr_route_hint.setStyleSheet(
-            f"color: {pal.accent}; background: {pal.badge_bg}; "
-            f"border: 1px solid {pal.border}; border-radius: 8px; padding: 6px 10px;"
+            f"color: {pal.accent_soft_fg}; background: {pal.badge_bg}; "
+            f"border: 1px solid {pal.border}; border-radius: 8px; padding: 7px 10px; font-size: 12px;"
         )
 
     def _on_mode_control_changed(self, *_args) -> None:
         tr = self.mode_translate_chk.isChecked()
         self.mode_tgt_combo.setEnabled(tr)
-        # Auto-expand translator details when translation is turned on; collapse softly when turned off
-        if tr:
-            self._set_srv_expanded(True)
-        elif self._last_server_status is None or self._last_server_status.state != "error":
+        self._apply_doc_layout_mode(tr)
+        if not tr and (self._last_server_status is None or self._last_server_status.state != "error"):
             self._set_srv_expanded(False)
         mode = ModeConfig(
             source_lang=str(self.mode_src_combo.currentData() or "auto"),
@@ -1293,6 +1659,25 @@ class MainWindow(QMainWindow):
     def sync_history(self, entries: list[HistoryEntry]) -> None:
         self._history_entries = list(entries)
         self._filter_history_table(self.hist_search.text())
+        self._refresh_recent_rail()
+
+    def _refresh_recent_rail(self) -> None:
+        if not hasattr(self, "_recent_list"):
+            return
+        self._recent_list.clear()
+        recent = self._history_entries[:14]
+        self._recent_count_lbl.setText(f"{len(self._history_entries)}" if self._history_entries else "")
+        for e in recent:
+            ts = e.created_at
+            try:
+                ts = datetime.fromisoformat(e.created_at).astimezone().strftime("%H:%M")
+            except Exception:
+                pass
+            txt = " ".join((e.final_text or e.raw_text or "").split())
+            snippet = (txt[:88] + "…") if len(txt) > 88 else txt
+            item = QListWidgetItem(f"{ts} · {e.preset_name}\n{snippet}")
+            item.setData(Qt.ItemDataRole.UserRole, e.id)
+            self._recent_list.addItem(item)
 
     def sync_dictionary(self, rules: list[DictionaryRule]) -> None:
         self._rules = list(rules)
@@ -1344,6 +1729,7 @@ class MainWindow(QMainWindow):
         self._refresh_asr_settings_ui()
         self.st_hotkey.setText(s.hotkey)
         self.hotkey_badge.setText(f"Хоткей: {s.hotkey}")
+        self._update_record_button_text()
         self.apply_theme(s.theme)
         self.sync_mode(s.current_mode())
         self.refresh_mic_list(refresh_audio=False, preferred_name=s.mic_device_name, preferred_index=s.mic_device)
@@ -1425,7 +1811,7 @@ class MainWindow(QMainWindow):
         else:
             self.hist_count_lbl.setText(f"Записей: {total}")
 
-        def _preview(text: str, limit: int = 110) -> str:
+        def _preview(text: str, limit: int = 160) -> str:
             one_line = " ".join((text or "").split())
             return (one_line[:limit] + "…") if len(one_line) > limit else one_line
 
@@ -1440,14 +1826,11 @@ class MainWindow(QMainWindow):
             t_item = QTableWidgetItem(ts)
             t_item.setData(Qt.ItemDataRole.UserRole, e.id)
             mode_item = QTableWidgetItem(e.preset_name)
-            raw_item = QTableWidgetItem(_preview(e.raw_text))
-            raw_item.setToolTip(e.raw_text)
-            final_item = QTableWidgetItem(_preview(e.final_text))
-            final_item.setToolTip(e.final_text)
+            shown = e.final_text.strip() or e.raw_text.strip()
+            text_item = QTableWidgetItem(_preview(shown))
             self.hist_table.setItem(row, 0, t_item)
             self.hist_table.setItem(row, 1, mode_item)
-            self.hist_table.setItem(row, 2, raw_item)
-            self.hist_table.setItem(row, 3, final_item)
+            self.hist_table.setItem(row, 2, text_item)
             if prev_id is not None and e.id == prev_id:
                 reselect_row = row
 
@@ -1459,6 +1842,7 @@ class MainWindow(QMainWindow):
             self._selected_entry_id = None
             self.hist_raw_view.clear()
             self.hist_final_view.clear()
+            self._hist_raw_box.setVisible(False)
             self.hist_meta_lbl.setText(
                 "Ничего не найдено по запросу." if q else "История пока пуста."
             )
@@ -1472,7 +1856,8 @@ class MainWindow(QMainWindow):
             self._selected_entry_id = None
             self.hist_raw_view.clear()
             self.hist_final_view.clear()
-            self.hist_meta_lbl.setText("Выберите запись в таблице (двойной клик — копировать итог).")
+            self._hist_raw_box.setVisible(False)
+            self.hist_meta_lbl.setText("Выберите запись в списке (двойной клик — копировать).")
             self.btn_hist_rerun.setEnabled(False)
             self.btn_copy_hist_raw.setEnabled(False)
             self.btn_copy_hist_final.setEnabled(False)
@@ -1486,6 +1871,8 @@ class MainWindow(QMainWindow):
             if e.id == self._selected_entry_id:
                 self.hist_raw_view.setPlainText(e.raw_text)
                 self.hist_final_view.setPlainText(e.final_text)
+                differs = bool(e.raw_text.strip() and e.raw_text.strip() != e.final_text.strip())
+                self._hist_raw_box.setVisible(differs)
                 ts = e.created_at
                 try:
                     ts = datetime.fromisoformat(e.created_at).astimezone().strftime("%d.%m.%Y %H:%M:%S")
@@ -1717,7 +2104,12 @@ class MainWindow(QMainWindow):
         self._last_mic_color_role = (
             "error" if not resolved.available else ("warn" if resolved.fallback_used else "muted")
         )
-        self.status_mic_lbl.setText(f"Микрофон: {resolved.message}")
+        short_mic = resolved.message
+        if len(short_mic) > 46:
+            short_mic = short_mic[:45] + "…"
+        dot = "▲" if not resolved.available else "●"
+        self.status_mic_lbl.setText(f"{dot} {short_mic}")
+        self.status_mic_lbl.setToolTip(f"Микрофон: {resolved.message}")
         self._apply_mic_label_color()
         if not self.btn_mic_test.isChecked():
             self.mic_test_lbl.setText(resolved.message)
