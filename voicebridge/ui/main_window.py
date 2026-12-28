@@ -1477,7 +1477,10 @@ class MainWindow(QMainWindow):
             self.btn_copy_hist_raw.setEnabled(False)
             self.btn_copy_hist_final.setEnabled(False)
             return
-        eid = self.hist_table.item(rows[0].row(), 0).data(Qt.ItemDataRole.UserRole)
+        item = self.hist_table.item(rows[0].row(), 0)
+        if item is None:
+            return
+        eid = item.data(Qt.ItemDataRole.UserRole)
         self._selected_entry_id = int(eid)
         for e in self._history_entries:
             if e.id == self._selected_entry_id:
@@ -1526,7 +1529,11 @@ class MainWindow(QMainWindow):
 
     def _delete_selected_history(self) -> None:
         rows = self.hist_table.selectionModel().selectedRows()
-        ids = [int(self.hist_table.item(r.row(), 0).data(Qt.ItemDataRole.UserRole)) for r in rows]
+        ids: list[int] = []
+        for r in rows:
+            item = self.hist_table.item(r.row(), 0)
+            if item is not None:
+                ids.append(int(item.data(Qt.ItemDataRole.UserRole)))
         if ids:
             self.history_delete_requested.emit(ids)
 
