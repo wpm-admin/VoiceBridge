@@ -257,11 +257,13 @@ class TestTextProcessorAndHYMT(unittest.TestCase):
         fake_llm.chat_complete.return_value = "Ciao mondo!"
         proc = LocalLlamaProcessor(fake_llm)
         mode = ModeConfig(source_lang="ru", translate_enabled=True, target_lang="it", cleanup_enabled=True)
-        out, model_used = proc.process("Ээ, привет эмм мир!", mode, [])
+        rules = [DictionaryRule(heard=["чикаут"], replace_with="checkout")]
+        out, model_used = proc.process("Ээ, привет эмм мир!", mode, rules)
         self.assertEqual(out, "Ciao mondo!")
         self.assertEqual(model_used, "HY-MT1.5-1.8B-Q8_0")
         sent_messages = fake_llm.chat_complete.call_args.args[0]
         self.assertNotIn("эмм", sent_messages[0]["content"].lower())
+        self.assertNotIn("Preferred terms/dictionary", sent_messages[0]["content"])
         self.assertIn("Italian", sent_messages[0]["content"])
 
     def test_openai_compat_blocked_by_local_only(self) -> None:

@@ -184,11 +184,13 @@ class LocalLlamaProcessor:
         active_kind = detect_model_kind(status.active_model or model_hint, override=model_override)
         hint = dictionary_prompt_hint(rules) if mode.use_dictionary else ""
         if active_kind == "mt":
+            # Do NOT prepend English dictionary hints to HY-MT1.5: apply_dictionary() already
+            # ran before translation, and 1.8B MT models echo/translate the glossary block itself.
             msgs = build_hymt_messages(
                 working,
                 mode.target_lang,
                 source_lang=mode.source_lang,
-                glossary_hint=hint,
+                glossary_hint="",
             )
         else:
             msgs = build_instruct_messages(working, mode, glossary_hint=hint)
@@ -236,7 +238,7 @@ class OpenAICompatProcessor:
                 working,
                 mode.target_lang,
                 source_lang=mode.source_lang,
-                glossary_hint=hint,
+                glossary_hint="",
             )
         else:
             messages = build_instruct_messages(working, mode, glossary_hint=hint)

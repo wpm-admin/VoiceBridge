@@ -460,7 +460,7 @@ class LLMServerManager:
                 clean_input,
                 preset.target_lang,
                 source_lang=preset.source_lang,
-                glossary_hint=hint,
+                glossary_hint="",
             )
             return self.chat_complete(
                 messages,
@@ -562,7 +562,7 @@ class LLMServerManager:
                     txt,
                     preset.target_lang,
                     source_lang=preset.source_lang,
-                    glossary_hint=hint,
+                    glossary_hint="",
                 )
                 tr = self.chat_complete(
                     msgs,

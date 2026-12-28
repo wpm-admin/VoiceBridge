@@ -1764,6 +1764,9 @@ class MainWindow(QMainWindow):
         self._refresh_action_icons()
 
         if is_rec:
+            if not self.mode_translate_chk.isChecked():
+                self._last_entry_had_translation = False
+                self._apply_doc_layout_mode(False)
             self.asr_state_lbl.setText(message or "Идёт запись с микрофона…")
             self.asr_state_lbl.setStyleSheet(f"color: {pal.rec_bg}; font-size: 12px; font-weight: 600; background: transparent;")
         elif state == "transcribing":
@@ -1856,7 +1859,9 @@ class MainWindow(QMainWindow):
         self.mode_tgt_combo.blockSignals(False)
         self.mode_cleanup_chk.blockSignals(False)
         self._refresh_toggle_icons()
-        self._apply_doc_layout_mode(bool(mode.translate_enabled) or self._last_entry_had_translation)
+        if not mode.translate_enabled:
+            self._last_entry_had_translation = False
+        self._apply_doc_layout_mode(bool(mode.translate_enabled))
         self._refresh_mode_hint()
 
     def _refresh_mode_hint(self) -> None:
@@ -1954,6 +1959,8 @@ class MainWindow(QMainWindow):
         tr = self.mode_translate_chk.isChecked()
         self.mode_tgt_combo.setEnabled(tr)
         self._refresh_toggle_icons()
+        if not tr:
+            self._last_entry_had_translation = False
         self._apply_doc_layout_mode(tr)
         if not tr and (self._last_server_status is None or self._last_server_status.state != "error"):
             self._set_srv_expanded(False)
