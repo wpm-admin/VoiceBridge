@@ -1,97 +1,102 @@
 # VoiceBridge
 
-Локальное Windows-приложение для голосовой диктовки, быстрой очистки речи, словаря замен, многоязычного перевода (`RU / EN / UK / BE / IT / FR / DE / JA / ZH`) и генерации субтитров `.srt` / `.ass`.
+**English** | [Русский](README.ru.md)
 
-## Возможности
+Local, privacy-first Windows desktop app for voice dictation with auto-paste, instant speech cleanup, custom replacement dictionary, multilingual offline translation (`EN / RU / UK / BE / IT / FR / DE / JA / ZH`), and `.srt` / `.ass` subtitle generation.
 
-- **Понятные режимы без путаницы:**
-  - `Язык речи` (`Auto` / `RU` / `EN` / `UK` / `BE` / `IT` / `FR` / `DE` / `JA` / `ZH`);
-  - галочка **`Переводить`** (если выключена — текст остаётся на языке произнесённой речи; если включена — выбор целевого языка);
-  - галочка **`Очищать речь`** (мгновенная regex-чистка паразитов и заиканий за 0 мс, при универсальной LLM — ещё и редактура).
-- **Интерфейс PySide6:**
-  - тёмная и светлая тема с живым переключателем `☀` / `☾`, тёплый янтарно-оранжевый акцент и шрифт **Rubik**;
-  - двухстрочная верхняя панель (без обрезания вкладок), компактный сворачиваемый блок переводчика, плавающий HUD-оверлей и иконка в трее.
-- **Умный автоподбор локальной ASR-модели под язык речи:**
-  - VoiceBridge автоматически выбирает оптимальную офлайн-модель под выбранный язык и выгружает неиспользуемые из RAM — достаточно скачать только нужные вам языки (при желании любой движок можно зафиксировать вручную в Настройках):
+## Features
 
-| Язык речи / задача | Модель по умолчанию | Размер |
+- **Clear, predictable dictation modes:**
+  - `Speech language` (`Auto` / `EN` / `RU` / `UK` / `BE` / `IT` / `FR` / `DE` / `JA` / `ZH`);
+  - **`Translate`** toggle (when off, output stays in the spoken language; when on, translates to the selected target language);
+  - **`Clean speech`** toggle (instant 0 ms regex filler/stutter removal; optional LLM editing when using an instruct model).
+- **Modern PySide6 UI:**
+  - Dark and Light themes with a live `☀` / `☾` toggle, warm amber accent, and **Rubik** font;
+  - Clean two-row header, collapsible translator panel, floating HUD overlay with live VAD-chunked preview, and system tray icon.
+- **Smart per-language offline ASR routing:**
+  - VoiceBridge automatically picks the optimal local ASR model for the selected speech language and unloads inactive models from RAM — you only need to download the languages you actually use (and you can still override the engine manually in Settings at any time):
+
+| Speech language / task | Default local model | Size |
 |---|---|---|
-| **`Auto` (дефолт) / `UK` / `IT` / `FR` / `DE`** | `Parakeet TDT v3 ONNX` (`sherpa-onnx`, CPU) | `~641 МБ` |
-| **`RU` / `EN`** *(и опционально приоритет `Auto`)* | `GigaAM v4 e2e int8` (`onnx-asr`, CPU, RU+EN с пунктуацией) | `~241 МБ` |
-| **`BE` / `JA` / `ZH`** *(фикс. язык)* | `Whisper Turbo ONNX` (`sherpa-onnx`, CPU) | `~989 МБ` |
-| **Перевод** *(только при галочке «Переводить»)* | `HY-MT1.5-1.8B-Q8_0` (`llama.cpp`, CPU / Vulkan GPU) | `~1.78 ГБ` |
+| **`Auto` (default) / `UK` / `IT` / `FR` / `DE`** | `Parakeet TDT v3 ONNX` (`sherpa-onnx`, CPU, 25 EU langs) | `~641 MB` |
+| **`RU` / `EN`** *(optional priority for `Auto`)* | `GigaAM v4 e2e int8` (`onnx-asr`, CPU, bilingual RU+EN with punctuation) | `~241 MB` |
+| **`BE` / `JA` / `ZH`** *(forced language)* | `Whisper Turbo ONNX` (`sherpa-onnx`, CPU) | `~989 MB` |
+| **Translation** *(only when Translate is enabled)* | `HY-MT1.5-1.8B-Q8_0` (`llama.cpp`, CPU or Vulkan GPU) | `~1.78 GB` |
 
-  - также поддерживаются адаптеры `whisper.cpp` (CPU/Vulkan) и legacy `parakeet.dll`.
-- **Локальный переводчик (`llama.cpp`):**
-  - стандартный `llama-server.exe` (CPU `0 VRAM` по умолчанию или опция **Vulkan GPU**);
-  - при выключенной галочке `Переводить` модель перевода (`HY-MT1.5-1.8B`) **не вызывается**;
-  - умное владение процессом: подключается к уже работающему локальному серверу и не закрывает его при выходе.
-- **Надёжность Windows:**
-  - дедупликация микрофонов (`WASAPI > DirectSound > MME > WDM-KS`), распознавание отключённых устройств (`NO_MIC_ERR`), автосброс после 2 сбоев подряд, `local_only` по умолчанию.
-- **История, словарь, субтитры:**
-  - локальная SQLite (`data/history.db`, только текст), `Custom Dictionary`, пакетная обработка аудио/видео в `.srt` / `.ass` / `.txt`.
-- **Задел на v0.3:** тонкий контракт `TTSProvider` для будущего голосового ответа.
+  - Optional `whisper.cpp` (CPU/Vulkan) and legacy `parakeet.dll` adapters are also supported.
+- **Local translator (`llama.cpp`):**
+  - Standard `llama-server.exe` (CPU `0 VRAM` by default, or universal **Vulkan GPU** for NVIDIA / AMD / Intel);
+  - When `Translate` is off, `HY-MT1.5-1.8B` is **never called** and the owned server shuts down automatically;
+  - Smart server ownership: connects to an already running local `llama-server` and never kills external instances on exit.
+- **Windows reliability & privacy:**
+  - Microphone deduplication (`WASAPI > DirectSound > MME > WDM-KS`), unplugged-device detection (`NO_MIC_ERR`), auto-reset after 2 consecutive failures, and `local_only = True` by default (blocks non-local APIs and `0.0.0.0` binds).
+- **History, dictionary, subtitles:**
+  - Local SQLite history (`data/history.db`, text only), `Custom Dictionary`, and batch audio/video transcription to `.srt` / `.ass` / `.txt`.
+- **Ready for v0.3:** lightweight `TTSProvider` contract for future voice responses.
 
-## Быстрый старт (Windows)
+## Quick Start (Windows)
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-# Европейские языки + Auto / UK / BE / JA / ZH (Parakeet + Whisper):
+# Default EN / EU + UK / BE / JA / ZH models (Parakeet + Whisper):
 powershell -ExecutionPolicy Bypass -File .\scripts\download_sherpa_models.ps1
-# Лучшее качество для RU + EN (~241 МБ):
+# Optional — best accuracy for RU + EN (~241 MB):
 powershell -ExecutionPolicy Bypass -File .\scripts\download_gigaam_model.ps1
-# Опционально — локальный переводчик HY-MT1.5-1.8B:
+# Optional — local translator HY-MT1.5-1.8B (~1.78 GB):
 powershell -ExecutionPolicy Bypass -File .\scripts\download_model.ps1
 ```
 
-Запуск двойным кликом:
-- `Start VoiceBridge.bat` (без остающегося окна консоли)
-- `start_hidden.vbs` (полностью скрытый запуск)
+Launch with a double-click:
+- `Start VoiceBridge.bat` (no lingering console window)
+- `start_hidden.vbs` (completely hidden launch)
 
-### Переменные окружения (multi-drive / portable)
+Default hotkey: `<alt>+<win>`.
 
-- `VOICEBRIDGE_DATA_DIR` — папка настроек, словаря и истории;
-- `VOICEBRIDGE_MODELS_DIR` — папка моделей (`ONNX` / `GGUF`);
-- `VOICEBRIDGE_TMP_DIR` — папка временных WAV.
+### Environment Variables (multi-drive / portable)
 
-### Требования к CPU и настройка потоков
+- `VOICEBRIDGE_DATA_DIR` — settings, dictionary, history, and logs;
+- `VOICEBRIDGE_MODELS_DIR` — `ONNX` / `GGUF` models folder;
+- `VOICEBRIDGE_TMP_DIR` — temporary WAV files.
 
-- Для комфортной скорости распознавания на CPU **желательно 4+ логических потока** (на 2-поточных системах безопасно ограничивается реальным числом потоков).
-- По умолчанию число потоков `sherpa-onnx` **определяется автоматически** из системы (`auto_asr_threads()` в `voicebridge/asr/sherpa.py`: половина логических потоков, минимум `4`, не больше общего числа потоков ПК).
-- Ручное переопределение: параметр `"asr_threads"` в `data/settings.json` (`0` = авто) или `llm_threads` для переводчика.
+### CPU Requirements & Thread Tuning
 
-Для разработчиков доступен [mise.toml](mise.toml) (`mise run setup`, `mise run test`, `mise run run`, `mise run check`). Обычным пользователям `mise` не требуется.
+- **4+ logical CPU threads** are recommended for fast CPU dictation (2-thread machines are safely clamped to available cores).
+- CPU thread count for `sherpa-onnx` and `onnx-asr` is **auto-detected** (`auto_asr_threads()` in `voicebridge/asr/sherpa.py`: half of logical cores, minimum `4`, capped at host thread count).
+- Manual override: `"asr_threads"` in `data/settings.json` (`0` = auto) and `llm_threads` for translation.
 
-## Размер на диске
+For developers, [mise.toml](mise.toml) provides `mise run setup`, `mise run test`, `mise run run`, and `mise run check` (not required for end users).
 
-| Набор | Что входит | Примерный размер |
+## Disk Footprint
+
+| Profile | Included components | Approx. size |
 |---|---|---|
-| **Минимум `RU + EN`** *(диктовка)* | Приложение + `GigaAM v4 e2e int8` (`241 МБ`) | **`~0.4–0.5 ГБ`** |
-| **Минимум `EN / EU`** *(диктовка)* | Приложение + `Parakeet TDT v3 ONNX` (`641 МБ`) | **`~0.8 ГБ`** |
-| **Рекомендуемый** *(диктовка + перевод)* | + `llama.cpp` (`43 МБ`) + `HY-MT1.5-1.8B-Q8_0` (`1.78 ГБ`) | **`~2.3–2.8 ГБ`** |
-| **Полный** *(все языки `UK/BE/JA/ZH` + умная LLM)* | + `Whisper Turbo ONNX` (`989 МБ`) + `Qwen3-4B-Instruct-2507-Q4_K_M` (`2.33 ГБ`) | **`~4.4–6.2 ГБ`** |
+| **Minimal `RU + EN`** *(dictation only)* | App + `GigaAM v4 e2e int8` (`241 MB`) | **`~0.4–0.5 GB`** |
+| **Minimal `EN / EU`** *(dictation only)* | App + `Parakeet TDT v3 ONNX` (`641 MB`) | **`~0.8 GB`** |
+| **Recommended** *(dictation + translation)* | + `llama.cpp` (`43 MB`) + `HY-MT1.5-1.8B-Q8_0` (`1.78 GB`) | **`~2.3–2.8 GB`** |
+| **Full** *(all languages `UK/BE/JA/ZH` + general LLM)* | + `Whisper Turbo ONNX` (`989 MB`) + `Qwen3-4B-Instruct-2507-Q4_K_M` (`2.33 GB`) | **`~4.4–6.2 GB`** |
 
-*Примечание:* текущий `.venv` разработчика занимает `~779 МБ` (включая лишние `PySide6-WebEngine`/`Pdf`); для релизной сборки планируется `PySide6-Essentials` (`~100–160 МБ`). `llama.cpp` Vulkan-сборка (`~40–60 МБ`) работает на видеокартах NVIDIA, AMD и Intel без привязки к производителю.
+*Note:* the developer `.venv` is currently larger because it installs full `PySide6`; release builds will target `PySide6-Essentials` (`~100–160 MB`). The Vulkan build of `llama.cpp` (`~40–60 MB`) works across NVIDIA, AMD, and Intel GPUs.
 
-## Тесты
+## Tests
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -v
 ```
 
-## Документация
+## Documentation
 
-- [docs/README.md](docs/README.md) — рабочий пайплайн (`идея → план → реализация и тесты → отчёт → git commit`).
-- [docs/ARCHITECTURE_TZ.md](docs/ARCHITECTURE_TZ.md) — архитектурное ТЗ.
-- [docs/ideas/BACKLOG.md](docs/ideas/BACKLOG.md) — бэклог идей и приоритетов.
-- [docs/reports/](docs/reports/) — отчёты о релизах.
+- [README.ru.md](README.ru.md) — Russian README.
+- [docs/README.md](docs/README.md) — workflow pipeline (`idea → plan → code & tests → report → commit`).
+- [docs/ARCHITECTURE_TZ.md](docs/ARCHITECTURE_TZ.md) — architecture specification.
+- [docs/ideas/BACKLOG.md](docs/ideas/BACKLOG.md) — ideas & priorities backlog.
+- [docs/reports/](docs/reports/) — release reports.
 
-## Авторы и благодарности
+## Authors & Credits
 
-- **Владелец и автор идеи:** [@wpm-admin](https://github.com/wpm-admin)
-- **Соавтор по архитектуре и разработке:** Antigravity (AI-ассистент Google DeepMind)
-- **Используемые открытые движки и модели:**
-  - [istupakov/onnx-asr](https://github.com/istupakov/onnx-asr) + [GigaAM v4](https://huggingface.co/istupakov/gigaam-v4-onnx) — быстрая билингвальная (`RU + EN`) модель распознавания речи с пунктуацией;
-  - [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0) — распознавание речи (`Parakeet TDT v3`, `Whisper Turbo`);
-  - [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT) — локальный запуск моделей перевода (`HY-MT1.5-1.8B`, `Qwen3-4B-Instruct-2507`).
+- **Owner & creator:** [@wpm-admin](https://github.com/wpm-admin)
+- **Architecture & development co-author:** Antigravity (Google DeepMind AI assistant)
+- **Open-source engines & models:**
+  - [istupakov/onnx-asr](https://github.com/istupakov/onnx-asr) + [GigaAM v4](https://huggingface.co/istupakov/gigaam-v4-onnx) — fast bilingual (`RU + EN`) ASR with built-in punctuation;
+  - [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0) — offline speech recognition (`Parakeet TDT v3`, `Whisper Turbo`);
+  - [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT) — local translation inference (`HY-MT1.5-1.8B`, `Qwen3-4B-Instruct-2507`).
