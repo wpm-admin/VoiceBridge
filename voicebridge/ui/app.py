@@ -216,14 +216,21 @@ class VoiceBridgeController:
             self._apply_hotkey()
 
     def open_model_manager(self, *, first_run: bool = False) -> None:
+        def _release_before_delete(spec) -> None:
+            if spec.category == "asr":
+                self.asr.close_all()
+            elif spec.category == "translator" and self.llm.we_started:
+                self.llm.shutdown_if_owned()
+
         dlg = ModelManagerDialog(
             models_dir=MODELS_DIR,
             theme=self.settings.theme,
             first_run=first_run,
+            on_before_delete=_release_before_delete,
             parent=self.window,
         )
         dlg.exec()
-        if dlg.downloaded_ids:
+        if dlg.downloaded_ids or dlg.deleted_ids:
             updated = apply_downloaded_models_to_settings(
                 self.settings,
                 MODELS_DIR,
@@ -235,7 +242,9 @@ class VoiceBridgeController:
             self.llm.update_settings(updated)
             self.window.set_asr_capabilities(self.asr.supports_forced_language())
             self.window.sync_settings(updated)
-            self._warmup_asr_async()
+            if has_any_asr_model(updated):
+                self._warmup_asr_async()
+            self.check_server_async()
 
     def _find_preset(self, pid: str) -> Preset:
         for p in self.presets:

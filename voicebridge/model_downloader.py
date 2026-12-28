@@ -328,6 +328,25 @@ def download_model(
     raise ValueError(f"Неподдерживаемый тип модели: {spec.kind}")
 
 
+def delete_model(spec: ModelSpec, models_dir: Path = MODELS_DIR) -> bool:
+    """Safely remove a downloaded model folder or file inside `models_dir`."""
+    base = Path(models_dir).resolve()
+    target = (base / spec.target_rel).resolve()
+    try:
+        target.relative_to(base)
+    except ValueError as exc:
+        raise ValueError(f"Отказ удаления за пределами папки моделей: {target}") from exc
+    if target == base or not target.exists():
+        return False
+    if target.is_file():
+        target.unlink()
+        return True
+    if target.is_dir():
+        shutil.rmtree(target)
+        return True
+    return False
+
+
 def apply_downloaded_models_to_settings(
     settings: AppSettings,
     models_dir: Path = MODELS_DIR,
@@ -361,9 +380,11 @@ def apply_downloaded_models_to_settings(
         updated.llm_model_path = str(base / hymt_spec.target_rel)
 
     # Smart Auto default: if only GigaAM was installed (without Parakeet), use GigaAM for Auto;
-    # otherwise preserve international Parakeet default or user's existing choice.
+    # if GigaAM was removed while Parakeet remains, fall back to Parakeet.
     if has_gigaam and not has_parakeet:
         updated.asr_auto_default = "gigaam"
+    elif has_parakeet and not has_gigaam and updated.asr_auto_default == "gigaam":
+        updated.asr_auto_default = "parakeet"
     if updated.asr_provider in ("", "parakeet") and (has_parakeet or has_gigaam or has_whisper):
         updated.asr_provider = "auto"
 

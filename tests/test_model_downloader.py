@@ -10,6 +10,7 @@ from voicebridge.config import AppSettings
 from voicebridge.model_downloader import (
     MODEL_CATALOG,
     apply_downloaded_models_to_settings,
+    delete_model,
     format_size_mb,
     get_model_spec,
     has_any_asr_model,
@@ -138,7 +139,27 @@ class TestModelDownloader(unittest.TestCase):
             dlg2 = ModelManagerDialog(models_dir=models_dir, theme="light", first_run=False)
             self.assertEqual(dlg2.selected_pending_specs(), [])
             self.assertFalse(dlg2.btn_download.isEnabled())
+            self.assertFalse(dlg2._delete_buttons["gigaam_v4"].isHidden())
+            self.assertTrue(dlg2._delete_buttons["parakeet_v3"].isHidden())
             dlg2.close()
+
+    def test_delete_model_removes_dir_and_file_safely(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            models_dir = Path(td)
+            g_spec = get_model_spec("gigaam_v4")
+            h_spec = get_model_spec("hymt_18b")
+            self.assertFalse(delete_model(g_spec, models_dir))
+
+            g_dir = models_dir / g_spec.target_rel
+            g_dir.mkdir()
+            (g_dir / "encoder.int8.onnx").write_bytes(b"onnx")
+            self.assertTrue(delete_model(g_spec, models_dir))
+            self.assertFalse(g_dir.exists())
+
+            h_file = models_dir / h_spec.target_rel
+            h_file.write_bytes(b"0" * 1024)
+            self.assertTrue(delete_model(h_spec, models_dir))
+            self.assertFalse(h_file.exists())
 
 
 if __name__ == "__main__":

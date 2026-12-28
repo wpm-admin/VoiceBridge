@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
+from typing import Callable
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -10,6 +11,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QVBoxLayout,
@@ -19,6 +21,7 @@ from ..config import MODELS_DIR
 from ..model_downloader import (
     MODEL_CATALOG,
     ModelSpec,
+    delete_model,
     download_model,
     format_size_mb,
     is_model_installed,
@@ -39,17 +42,21 @@ class ModelManagerDialog(QDialog):
         models_dir: Path = MODELS_DIR,
         theme: str = "dark",
         first_run: bool = False,
+        on_before_delete: Callable[[ModelSpec], None] | None = None,
         parent=None,
     ) -> None:
         super().__init__(parent)
         self.models_dir = Path(models_dir)
         self._theme = theme
         self._first_run = first_run
+        self._on_before_delete = on_before_delete
         self._cancel_event = threading.Event()
         self._worker: threading.Thread | None = None
         self.downloaded_ids: list[str] = []
+        self.deleted_ids: list[str] = []
         self._checkboxes: dict[str, QCheckBox] = {}
         self._status_badges: dict[str, QLabel] = {}
+        self._delete_buttons: dict[str, QPushButton] = {}
 
         self.setWindowTitle(
             "Первый запуск VoiceBridge — выбор языков"
@@ -127,8 +134,13 @@ class ModelManagerDialog(QDialog):
         chk.toggled.connect(self._update_summary)
         badge = QLabel()
         badge.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        btn_del = QPushButton("Удалить")
+        btn_del.setObjectName("DangerBtn")
+        btn_del.setToolTip(f"Удалить модель с диска ({format_size_mb(spec.size_mb)})")
+        btn_del.clicked.connect(lambda _checked=False, sp=spec: self._on_delete_clicked(sp))
         top.addWidget(chk, 1)
         top.addWidget(badge)
+        top.addWidget(btn_del)
         lay.addLayout(top)
 
         sub = QLabel(f"{spec.subtitle}  ·  {format_size_mb(spec.size_mb)}")
@@ -138,15 +150,18 @@ class ModelManagerDialog(QDialog):
 
         self._checkboxes[spec.id] = chk
         self._status_badges[spec.id] = badge
+        self._delete_buttons[spec.id] = btn_del
         return card
 
     def _refresh_cards(self) -> None:
         pal = get_palette(self._theme)
         any_installed = False
+        busy = self._worker is not None
         for spec in MODEL_CATALOG:
             installed = is_model_installed(spec, self.models_dir)
             chk = self._checkboxes[spec.id]
             badge = self._status_badges[spec.id]
+            btn_del = self._delete_buttons[spec.id]
             chk.blockSignals(True)
             if installed:
                 any_installed = True
@@ -154,14 +169,47 @@ class ModelManagerDialog(QDialog):
                 chk.setEnabled(False)
                 badge.setText("✓ Установлена")
                 badge.setStyleSheet(f"color: {pal.accent}; font-weight: 600;")
+                btn_del.setVisible(True)
+                btn_del.setEnabled(not busy)
             else:
-                chk.setEnabled(True)
-                if self._first_run and not any_installed:
+                chk.setEnabled(not busy)
+                if self._first_run and not any_installed and spec.id not in self.deleted_ids:
                     chk.setChecked(spec.default_checked)
+                elif spec.id in self.deleted_ids:
+                    chk.setChecked(False)
                 badge.setText(format_size_mb(spec.size_mb))
                 badge.setStyleSheet(f"color: {pal.text_muted};")
+                btn_del.setVisible(False)
             chk.blockSignals(False)
         self._update_summary()
+
+    def _on_delete_clicked(self, spec: ModelSpec) -> None:
+        if self._worker is not None:
+            return
+        reply = QMessageBox.question(
+            self,
+            "Удалить модель?",
+            f"Удалить локальную модель:\n«{spec.title}» ({format_size_mb(spec.size_mb)})?\n\n"
+            "Её можно будет скачать заново в любой момент.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            if self._on_before_delete is not None:
+                self._on_before_delete(spec)
+            removed = delete_model(spec, self.models_dir)
+        except Exception as exc:
+            self.status_lbl.setText(f"Не удалось удалить модель: {exc}")
+            return
+        if removed:
+            if spec.id not in self.deleted_ids:
+                self.deleted_ids.append(spec.id)
+            if spec.id in self.downloaded_ids:
+                self.downloaded_ids.remove(spec.id)
+            self.status_lbl.setText(f"Удалена: {spec.title}")
+        self._refresh_cards()
 
     def selected_pending_specs(self) -> list[ModelSpec]:
         out: list[ModelSpec] = []
@@ -201,6 +249,8 @@ class ModelManagerDialog(QDialog):
         self.btn_close.setEnabled(False)
         for chk in self._checkboxes.values():
             chk.setEnabled(False)
+        for btn_del in self._delete_buttons.values():
+            btn_del.setEnabled(False)
 
         def job() -> None:
             done_ids: list[str] = []
@@ -266,7 +316,7 @@ class ModelManagerDialog(QDialog):
         if self._worker is not None:
             self._cancel_event.set()
             return
-        if self.downloaded_ids:
+        if self.downloaded_ids or self.deleted_ids:
             self.accept()
         else:
             self.reject()
