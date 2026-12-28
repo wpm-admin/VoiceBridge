@@ -147,6 +147,10 @@ def _render_icon_pixmap(name: str, color: str, size: int, scale: int = 2) -> QPi
         p.drawLine(QPointF(6.0, 15.0), QPointF(12.0, 9.0))
         p.drawLine(QPointF(12.0, 9.0), QPointF(18.0, 15.0))
 
+    elif name == "layout":
+        p.drawRoundedRect(QRectF(3.0, 4.0, 18.0, 16.0), 2.5, 2.5)
+        p.drawLine(QPointF(9.0, 4.0), QPointF(9.0, 20.0))
+
     p.end()
     return pix
 

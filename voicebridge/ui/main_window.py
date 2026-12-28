@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
@@ -97,6 +98,7 @@ class MainWindow(QMainWindow):
     preset_selected = Signal(str)
     mode_changed = Signal(object)  # ModeConfig
     theme_changed = Signal(str)  # "dark" | "light"
+    nav_layout_changed = Signal(str)  # "auto" | "top" | "left" | "right"
     compute_mode_changed = Signal(str)  # "cpu" | "vulkan"
     settings_saved = Signal(object)  # AppSettings
     presets_saved = Signal(list)  # list[Preset]
@@ -144,6 +146,8 @@ class MainWindow(QMainWindow):
         self._editing_preset_idx: int = -1
         self._asr_supports_forced_lang: bool = False
         self._theme: str = (settings.theme or "dark").strip().lower()
+        self._nav_layout: str = self._normalize_nav_layout(getattr(settings, "nav_layout", "auto"))
+        self._effective_nav_side: str = "top"
         self._last_server_status: ServerStatus | None = None
         self._last_mic_color_role: str = "muted"
         self._srv_expanded: bool = False
@@ -164,10 +168,20 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        root.addWidget(self._build_header())
+        self._top_bar = self._build_header()
+        root.addWidget(self._top_bar)
 
+        body_host = QWidget()
+        body_host.setObjectName("PageBody")
+        self._body_layout = QHBoxLayout(body_host)
+        self._body_layout.setContentsMargins(0, 0, 0, 0)
+        self._body_layout.setSpacing(0)
+
+        self._sidebar = self._build_sidebar()
         self.stack = QStackedWidget()
-        root.addWidget(self.stack, 1)
+        self._body_layout.addWidget(self._sidebar)
+        self._body_layout.addWidget(self.stack, 1)
+        root.addWidget(body_host, 1)
 
         self.stack.addWidget(self._build_status_page())
         self.stack.addWidget(self._build_history_page())
@@ -180,21 +194,22 @@ class MainWindow(QMainWindow):
         root.addWidget(self._build_statusbar())
 
         self.nav_buttons[0].setChecked(True)
+        self.side_nav_buttons[0].setChecked(True)
         self._refresh_nav_icons()
         self.sync_presets(self._presets, self._settings.active_preset_id)
         self.sync_mode(self._settings.current_mode())
         self.sync_dictionary(self._rules)
         self.sync_settings(self._settings)
-        self._update_recent_rail_visibility()
+        self._apply_nav_layout_for_width()
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         apply_windows_titlebar_theme(self, self._theme)
-        self._update_recent_rail_visibility()
+        self._apply_nav_layout_for_width()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        self._update_recent_rail_visibility()
+        self._apply_nav_layout_for_width()
 
     def allow_real_close(self) -> None:
         self._allow_close = True
@@ -249,6 +264,17 @@ class MainWindow(QMainWindow):
 
         lay.addStretch(1)
 
+        self.btn_nav_layout_top = QPushButton("")
+        self.btn_nav_layout_top.setObjectName("ThemeBtn")
+        self.btn_nav_layout_top.setFixedSize(32, 32)
+        self.btn_nav_layout_top.setIconSize(QSize(15, 15))
+        self.btn_nav_layout_top.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_nav_layout_top.setToolTip("Расположение меню (Авто / Сверху / Слева / Справа)")
+        self.btn_nav_layout_top.clicked.connect(
+            lambda: self._show_nav_layout_menu(self.btn_nav_layout_top)
+        )
+        lay.addWidget(self.btn_nav_layout_top)
+
         self.btn_theme_toggle = QPushButton("")
         self.btn_theme_toggle.setObjectName("ThemeBtn")
         self.btn_theme_toggle.setFixedSize(32, 32)
@@ -259,8 +285,167 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.btn_theme_toggle)
         return top_bar
 
+    def _build_sidebar(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("SideBar")
+        bar.setProperty("side", "left")
+        bar.setFixedWidth(198)
+        lay = QVBoxLayout(bar)
+        lay.setContentsMargins(10, 12, 10, 10)
+        lay.setSpacing(3)
+
+        brand_row = QHBoxLayout()
+        brand_row.setContentsMargins(8, 2, 6, 10)
+        brand_row.setSpacing(8)
+        icon_lbl = QLabel()
+        assets_dir = Path(__file__).resolve().parent.parent / "assets"
+        icon_path = assets_dir / "icon.png"
+        if icon_path.exists():
+            icon_lbl.setPixmap(QIcon(str(icon_path)).pixmap(22, 22))
+        brand = QLabel("VoiceBridge")
+        brand.setObjectName("BrandLabel")
+        brand.setToolTip(f"{APP_NAME} v{__version__}")
+        brand_row.addWidget(icon_lbl)
+        brand_row.addWidget(brand)
+        brand_row.addStretch(1)
+        lay.addLayout(brand_row)
+
+        self.side_nav_group = QButtonGroup(self)
+        self.side_nav_group.setExclusive(True)
+        self.side_nav_buttons: list[QPushButton] = []
+        side_labels = (
+            "Диктовка",
+            "История",
+            "Файлы и субтитры",
+            "Пресеты",
+            "Словарь замен",
+            "Настройки",
+        )
+        for idx, label in enumerate(side_labels):
+            if idx == 5:
+                lay.addStretch(1)
+                div = QFrame()
+                div.setObjectName("SideDivider")
+                lay.addWidget(div)
+                lay.addSpacing(4)
+            btn = QPushButton(label)
+            btn.setObjectName("SideNavBtn")
+            btn.setCheckable(True)
+            btn.setIconSize(QSize(15, 15))
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _c=False, i=idx: self._on_nav_clicked(i))
+            self.side_nav_group.addButton(btn, idx)
+            self.side_nav_buttons.append(btn)
+            lay.addWidget(btn)
+
+        foot = QHBoxLayout()
+        foot.setContentsMargins(6, 6, 2, 0)
+        foot.setSpacing(4)
+        self._side_layout_lbl = QLabel("Меню: Авто")
+        self._side_layout_lbl.setObjectName("MutedText")
+        foot.addWidget(self._side_layout_lbl, 1)
+
+        self.btn_nav_layout_side = QPushButton("")
+        self.btn_nav_layout_side.setObjectName("ThemeBtn")
+        self.btn_nav_layout_side.setFixedSize(30, 30)
+        self.btn_nav_layout_side.setIconSize(QSize(15, 15))
+        self.btn_nav_layout_side.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_nav_layout_side.setToolTip("Расположение меню (Авто / Сверху / Слева / Справа)")
+        self.btn_nav_layout_side.clicked.connect(
+            lambda: self._show_nav_layout_menu(self.btn_nav_layout_side)
+        )
+        foot.addWidget(self.btn_nav_layout_side)
+
+        self.btn_theme_toggle_side = QPushButton("")
+        self.btn_theme_toggle_side.setObjectName("ThemeBtn")
+        self.btn_theme_toggle_side.setFixedSize(30, 30)
+        self.btn_theme_toggle_side.setIconSize(QSize(15, 15))
+        self.btn_theme_toggle_side.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_theme_toggle_side.setToolTip("Переключить тему (тёмная / светлая)")
+        self.btn_theme_toggle_side.clicked.connect(self._on_theme_toggle_clicked)
+        foot.addWidget(self.btn_theme_toggle_side)
+        lay.addLayout(foot)
+        return bar
+
+    @staticmethod
+    def _normalize_nav_layout(mode: str | None) -> str:
+        val = (mode or "auto").strip().lower()
+        return val if val in ("auto", "top", "left", "right") else "auto"
+
+    def _show_nav_layout_menu(self, anchor: QPushButton) -> None:
+        menu = QMenu(self)
+        options = (
+            ("auto", "Авто (сверху на малых, слева на больших)"),
+            ("top", "Сверху"),
+            ("left", "Слева"),
+            ("right", "Справа"),
+        )
+        for key, label in options:
+            act = menu.addAction(label)
+            act.setCheckable(True)
+            act.setChecked(self._nav_layout == key)
+            act.triggered.connect(lambda _c=False, k=key: self._on_nav_layout_selected(k))
+        pos = anchor.mapToGlobal(anchor.rect().bottomLeft())
+        if anchor is self.btn_nav_layout_side:
+            pos = anchor.mapToGlobal(anchor.rect().topLeft())
+            pos.setY(pos.y() - menu.sizeHint().height() - 4)
+        menu.exec(pos)
+
+    def _on_nav_layout_selected(self, mode: str) -> None:
+        norm = self._normalize_nav_layout(mode)
+        self.set_nav_layout(norm)
+        self.nav_layout_changed.emit(norm)
+
+    def set_nav_layout(self, mode: str) -> None:
+        self._nav_layout = self._normalize_nav_layout(mode)
+        labels = {"auto": "Авто", "top": "Сверху", "left": "Слева", "right": "Справа"}
+        if hasattr(self, "_side_layout_lbl"):
+            self._side_layout_lbl.setText(f"Меню: {labels[self._nav_layout]}")
+        if hasattr(self, "st_nav_layout"):
+            idx = self.st_nav_layout.findData(self._nav_layout)
+            if idx >= 0 and self.st_nav_layout.currentIndex() != idx:
+                self.st_nav_layout.blockSignals(True)
+                self.st_nav_layout.setCurrentIndex(idx)
+                self.st_nav_layout.blockSignals(False)
+        self._apply_nav_layout_for_width()
+
+    def _apply_nav_layout_for_width(self) -> None:
+        if not hasattr(self, "_sidebar"):
+            return
+        w = self.width()
+        if self._nav_layout == "auto":
+            effective = "left" if w >= 1280 else "top"
+        else:
+            effective = self._nav_layout
+        self._effective_nav_side = effective
+
+        if effective == "top":
+            self._top_bar.setVisible(True)
+            self._sidebar.setVisible(False)
+        else:
+            self._top_bar.setVisible(False)
+            self._body_layout.removeWidget(self._sidebar)
+            self._body_layout.removeWidget(self.stack)
+            if effective == "right":
+                self._body_layout.addWidget(self.stack, 1)
+                self._body_layout.addWidget(self._sidebar)
+                self._sidebar.setProperty("side", "right")
+            else:
+                self._body_layout.addWidget(self._sidebar)
+                self._body_layout.addWidget(self.stack, 1)
+                self._sidebar.setProperty("side", "left")
+            self._sidebar.style().unpolish(self._sidebar)
+            self._sidebar.style().polish(self._sidebar)
+            self._sidebar.setVisible(True)
+
+        self._update_recent_rail_visibility()
+
     def _on_nav_clicked(self, idx: int) -> None:
         self.stack.setCurrentIndex(idx)
+        if 0 <= idx < len(self.nav_buttons):
+            self.nav_buttons[idx].setChecked(True)
+        if hasattr(self, "side_nav_buttons") and 0 <= idx < len(self.side_nav_buttons):
+            self.side_nav_buttons[idx].setChecked(True)
         self._refresh_nav_icons()
 
     def _refresh_nav_icons(self) -> None:
@@ -268,6 +453,10 @@ class MainWindow(QMainWindow):
         for btn, (_label, icon_name) in zip(self.nav_buttons, self._NAV_ITEMS):
             color = pal.accent if btn.isChecked() else pal.text_secondary
             btn.setIcon(make_icon(icon_name, color, 15))
+        if hasattr(self, "side_nav_buttons"):
+            for btn, (_label, icon_name) in zip(self.side_nav_buttons, self._NAV_ITEMS):
+                color = pal.accent if btn.isChecked() else pal.text_secondary
+                btn.setIcon(make_icon(icon_name, color, 15))
 
     # ---------- Page 0: Dictation (Command Bar + Clean Transcript Canvas + Wide Recent Rail) ----------
     def _build_status_page(self) -> QWidget:
@@ -276,10 +465,12 @@ class MainWindow(QMainWindow):
         outer = QHBoxLayout(page)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
+        self._status_outer = outer
 
         # Main workspace container (centered with comfortable reading width on ultrawide monitors)
         ws_host = QWidget()
         ws_host.setObjectName("PageBody")
+        self._status_ws_host = ws_host
         ws_outer = QHBoxLayout(ws_host)
         ws_outer.setContentsMargins(24, 20, 24, 18)
         ws_outer.setSpacing(0)
@@ -466,8 +657,27 @@ class MainWindow(QMainWindow):
         return page
 
     def _update_recent_rail_visibility(self) -> None:
-        if hasattr(self, "_recent_rail"):
-            self._recent_rail.setVisible(self.width() >= 1220)
+        if not hasattr(self, "_recent_rail"):
+            return
+        w = self.width()
+        min_w = 1340 if self._effective_nav_side in ("left", "right") else 1220
+        show = w >= min_w
+        if hasattr(self, "_status_outer") and hasattr(self, "_status_ws_host"):
+            want_left = self._effective_nav_side == "right"
+            want_prop = "left" if want_left else "right"
+            if self._recent_rail.property("side") != want_prop:
+                self._status_outer.removeWidget(self._recent_rail)
+                self._status_outer.removeWidget(self._status_ws_host)
+                if want_left:
+                    self._status_outer.addWidget(self._recent_rail)
+                    self._status_outer.addWidget(self._status_ws_host, 1)
+                else:
+                    self._status_outer.addWidget(self._status_ws_host, 1)
+                    self._status_outer.addWidget(self._recent_rail)
+                self._recent_rail.setProperty("side", want_prop)
+                self._recent_rail.style().unpolish(self._recent_rail)
+                self._recent_rail.style().polish(self._recent_rail)
+        self._recent_rail.setVisible(show)
 
     def _copy_last_result(self) -> None:
         text = self.last_final_edit.toPlainText().strip() or self.last_raw_edit.toPlainText().strip()
@@ -1096,6 +1306,11 @@ class MainWindow(QMainWindow):
         self.st_theme = QComboBox()
         self.st_theme.addItem("Тёмная (Obsidian + Amber)", "dark")
         self.st_theme.addItem("Светлая (Warm Paper + Tangerine)", "light")
+        self.st_nav_layout = QComboBox()
+        self.st_nav_layout.addItem("Авто (сверху на малых, слева на больших)", "auto")
+        self.st_nav_layout.addItem("Сверху (одна строка)", "top")
+        self.st_nav_layout.addItem("Слева (сайдбар)", "left")
+        self.st_nav_layout.addItem("Справа (сайдбар)", "right")
         self.st_hotkey = QLineEdit()
         self.st_hotkey.setPlaceholderText("<alt>+<win>")
         self.btn_hotkey_capture = QPushButton("Записать клавиши")
@@ -1135,6 +1350,7 @@ class MainWindow(QMainWindow):
         self.st_show_overlay = QCheckBox("Показывать плавающий HUD-оверлей")
         self.st_start_min = QCheckBox("Запускать свёрнутым в трей")
         uf.addRow("Тема интерфейса:", self.st_theme)
+        uf.addRow("Расположение меню:", self.st_nav_layout)
         uf.addRow("Глобальный хоткей:", hotkey_row)
         uf.addRow("Микрофон:", mic_row)
         uf.addRow("Уровень сигнала:", self.mic_level_bar)
@@ -1307,6 +1523,7 @@ class MainWindow(QMainWindow):
             self.st_asr_device,
             self.st_gigaam_model,
             self.st_theme,
+            self.st_nav_layout,
             self.st_mic,
             self.st_paste_delay,
         ):
@@ -1318,9 +1535,15 @@ class MainWindow(QMainWindow):
     # ---------- Theme & Icon Sync ----------
     def _refresh_action_icons(self) -> None:
         pal = get_palette(self._theme)
-        self.btn_theme_toggle.setIcon(
-            make_icon("sun" if self._theme == "dark" else "moon", pal.text_secondary, 15)
-        )
+        theme_icon = make_icon("sun" if self._theme == "dark" else "moon", pal.text_secondary, 15)
+        layout_icon = make_icon("layout", pal.text_secondary, 15)
+        self.btn_theme_toggle.setIcon(theme_icon)
+        if hasattr(self, "btn_theme_toggle_side"):
+            self.btn_theme_toggle_side.setIcon(theme_icon)
+        if hasattr(self, "btn_nav_layout_top"):
+            self.btn_nav_layout_top.setIcon(layout_icon)
+        if hasattr(self, "btn_nav_layout_side"):
+            self.btn_nav_layout_side.setIcon(layout_icon)
         self._arrow_lbl.setPixmap(make_icon("arrow_right", pal.text_muted, 13).pixmap(13, 13))
         self.btn_show_raw.setIcon(make_icon("eye", pal.text_secondary, 14))
         self.btn_copy_last.setIcon(make_icon("copy", pal.text_secondary, 14))
@@ -1731,6 +1954,7 @@ class MainWindow(QMainWindow):
         self.hotkey_badge.setText(f"Хоткей: {s.hotkey}")
         self._update_record_button_text()
         self.apply_theme(s.theme)
+        self.set_nav_layout(getattr(s, "nav_layout", "auto"))
         self.sync_mode(s.current_mode())
         self.refresh_mic_list(refresh_audio=False, preferred_name=s.mic_device_name, preferred_index=s.mic_device)
         self.st_autopaste.setChecked(s.auto_paste)
@@ -2212,6 +2436,7 @@ class MainWindow(QMainWindow):
             target_lang=str(self.mode_tgt_combo.currentData() or "en"),
             cleanup_enabled=self.mode_cleanup_chk.isChecked(),
             theme=str(self.st_theme.currentData() or self._theme),
+            nav_layout=str(self.st_nav_layout.currentData() or self._nav_layout),
             sound_feedback=self.st_sound_feedback.isChecked(),
             live_preview=self.st_live_preview.isChecked(),
             hotkey=self.st_hotkey.text().strip() or "<alt>+<win>",

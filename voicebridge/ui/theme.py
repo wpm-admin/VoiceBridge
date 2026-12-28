@@ -248,10 +248,49 @@ QScrollArea {{
     border: none;
 }}
 
-/* ===== Single-row Top Navigation Bar ===== */
+/* ===== Single-row Top Navigation Bar & Adaptive Sidebars ===== */
 #TopBar {{
     background-color: {p.topbar};
     border-bottom: 1px solid {p.border};
+}}
+
+QFrame#SideBar {{
+    background-color: {p.topbar};
+    border: none;
+    border-right: 1px solid {p.border};
+}}
+
+QFrame#SideBar[side="right"] {{
+    border-right: none;
+    border-left: 1px solid {p.border};
+}}
+
+QFrame#SideDivider {{
+    background-color: {p.border};
+    max-height: 1px;
+    min-height: 1px;
+}}
+
+QPushButton#SideNavBtn {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    text-align: left;
+    padding: 8px 11px;
+    color: {p.text_secondary};
+    font-size: 13px;
+    font-weight: 600;
+}}
+
+QPushButton#SideNavBtn:hover {{
+    background-color: {p.btn_bg};
+    color: {p.text};
+}}
+
+QPushButton#SideNavBtn:checked {{
+    background-color: {p.surface_2};
+    border-color: {p.border};
+    color: {p.text};
 }}
 
 #BrandLabel {{
@@ -399,6 +438,11 @@ QFrame#RecentRail {{
     background-color: {p.topbar};
     border: none;
     border-left: 1px solid {p.border};
+}}
+
+QFrame#RecentRail[side="left"] {{
+    border-left: none;
+    border-right: 1px solid {p.border};
 }}
 
 QListWidget#RecentList {{

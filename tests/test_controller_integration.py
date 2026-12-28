@@ -119,11 +119,15 @@ class TestControllerIntegration(unittest.TestCase):
                     self.assertEqual(ctrl.settings.source_lang, lang)
                     self.assertEqual(ctrl.window.mode_src_combo.currentData(), lang)
 
-                # 3. Toggle theme Dark <-> Light
+                # 3. Toggle theme Dark <-> Light & adaptive nav_layout
                 ctrl.set_theme("light")
                 self.assertEqual(ctrl.settings.theme, "light")
                 ctrl.set_theme("dark")
                 self.assertEqual(ctrl.settings.theme, "dark")
+                ctrl.set_nav_layout("right")
+                self.assertEqual(ctrl.settings.nav_layout, "right")
+                ctrl.set_nav_layout("auto")
+                self.assertEqual(ctrl.settings.nav_layout, "auto")
 
                 # 4. Save settings via real MainWindow._save_settings() signal
                 ctrl.window.st_asr_auto_default.setCurrentIndex(

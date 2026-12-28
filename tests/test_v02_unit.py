@@ -750,6 +750,48 @@ class TestThemeQss(unittest.TestCase):
             win.allow_real_close()
             win.close()
 
+    def test_adaptive_nav_layout_auto_top_left_right(self) -> None:
+        import os
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+
+        from voicebridge.config import AppSettings, default_presets
+        from voicebridge.ui.main_window import MainWindow
+
+        QApplication.instance() or QApplication([])
+        win = MainWindow(AppSettings(nav_layout="auto"), default_presets(), [])
+        try:
+            # Auto: narrow -> top, wide -> left
+            win.resize(1100, 680)
+            win._apply_nav_layout_for_width()
+            self.assertEqual(win._effective_nav_side, "top")
+            self.assertFalse(win._top_bar.isHidden())
+            self.assertTrue(win._sidebar.isHidden())
+
+            win.resize(1440, 820)
+            win._apply_nav_layout_for_width()
+            self.assertEqual(win._effective_nav_side, "left")
+            self.assertTrue(win._top_bar.isHidden())
+            self.assertFalse(win._sidebar.isHidden())
+            self.assertEqual(win._sidebar.property("side"), "left")
+            self.assertEqual(win._recent_rail.property("side"), "right")
+
+            # Explicit right -> sidebar on right, recent rail moves to left
+            win.set_nav_layout("right")
+            self.assertEqual(win._effective_nav_side, "right")
+            self.assertEqual(win._sidebar.property("side"), "right")
+            self.assertEqual(win._recent_rail.property("side"), "left")
+
+            # Explicit top -> stays top even on wide screen
+            win.set_nav_layout("top")
+            self.assertEqual(win._effective_nav_side, "top")
+            self.assertFalse(win._top_bar.isHidden())
+            self.assertTrue(win._sidebar.isHidden())
+        finally:
+            win.allow_real_close()
+            win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

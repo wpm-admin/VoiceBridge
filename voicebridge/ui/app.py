@@ -196,6 +196,7 @@ class VoiceBridgeController:
         self.window.server_stop_requested.connect(self.stop_server_async)
         self.window.mode_changed.connect(self.update_mode)
         self.window.theme_changed.connect(self.set_theme)
+        self.window.nav_layout_changed.connect(self.set_nav_layout)
         self.window.compute_mode_changed.connect(self.set_compute_mode)
         self.window.settings_saved.connect(self._on_settings_saved)
         self.window.presets_saved.connect(self._on_presets_saved)
@@ -550,6 +551,13 @@ class VoiceBridgeController:
         self.app.setStyleSheet(build_qss(normalized))
         self.window.apply_theme(normalized)
         self.overlay.apply_theme(normalized)
+
+    def set_nav_layout(self, nav_layout: str) -> None:
+        val = (nav_layout or "auto").strip().lower()
+        normalized = val if val in ("auto", "top", "left", "right") else "auto"
+        self.settings.nav_layout = normalized
+        save_settings(self.settings)
+        self.window.set_nav_layout(normalized)
 
     def set_compute_mode(self, backend: str) -> None:
         """Toggle CPU (0 VRAM) <-> GPU (Vulkan) with a 2.5s cancellable debounce before GPU load."""
