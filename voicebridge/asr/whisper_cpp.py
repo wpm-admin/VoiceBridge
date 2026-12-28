@@ -66,7 +66,7 @@ class WhisperCppProvider:
     """
 
     supports_forced_language = True
-    supported_languages = ("auto", "ru", "en", "it", "fr", "de", "ja", "zh")
+    supported_languages = ("auto", "ru", "en", "uk", "be", "it", "fr", "de", "ja", "zh")
 
     def __init__(
         self,

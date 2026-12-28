@@ -12,13 +12,14 @@
 - голосовой диктовки с авто-вставкой в активное окно;
 - мгновенной очистки слов-паразитов (0 мс regex);
 - словаря замен и истории (локальная SQLite);
-- многоязычного перевода (`RU / EN / IT / FR / DE / JA / ZH`) через локальный `llama.cpp` (CPU или Vulkan GPU);
+- многоязычного перевода (`RU / EN / UK / BE / IT / FR / DE / JA / ZH`) через локальный `llama.cpp` (CPU или Vulkan GPU);
 - генерации субтитров `.srt` / `.ass`.
 
 **Движки:**
-- **ASR (`sherpa-onnx`, CPU-wheel):**
-  - `Parakeet TDT v3 int8` (`~641 МБ`) — `auto` и европейские языки (`ru/en/it/fr/de/...`);
-  - `Whisper Turbo ONNX` (`~989 МБ`) — для `ja/zh` (или явного выбора).
+- **ASR (умный автоподбор по языку речи, CPU, выгрузка неиспользуемой модели из RAM):**
+  - `GigaAM v4 e2e int8` (`onnx-asr`, `~241 МБ`) — для `ru/en` (билингвальная, с пунктуацией и регистром; опционально приоритет для `auto`);
+  - `Parakeet TDT v3 int8` (`sherpa-onnx`, `~641 МБ`) — `auto` по умолчанию, `uk` и европейские языки (`it/fr/de/...`);
+  - `Whisper Turbo ONNX` (`sherpa-onnx`, `~989 МБ`) — для `be/ja/zh` (или явного выбора).
   - *Примечание:* готовых Windows-wheel `sherpa-onnx` с Vulkan/DirectML нет — только CPU (~20 МБ) или тяжёлая CUDA.
 - **Переводчик (`ggml-org/llama.cpp`):**
   - `llama-server.exe` — CPU (`0 VRAM` по умолчанию) или универсальный **Vulkan** (работает на NVIDIA, AMD и Intel);
@@ -63,13 +64,16 @@ python -m venv .venv
 - `VOICEBRIDGE_MODELS_DIR` — модели `ONNX` / `GGUF`;
 - `VOICEBRIDGE_TMP_DIR` — временные WAV.
 
-### Шаг 2. Загрузка ASR-моделей (`sherpa-onnx`)
+### Шаг 2. Загрузка ASR-моделей (`onnx-asr` и `sherpa-onnx`)
 
 ```powershell
-# Обе модели (Parakeet + Whisper Turbo):
+# GigaAM v4 e2e int8 (~241 МБ — лучшее качество для RU + EN):
+powershell -ExecutionPolicy Bypass -File .\scripts\download_gigaam_model.ps1
+
+# Обе модели sherpa-onnx (Parakeet для Auto/UK/EU + Whisper Turbo для BE/JA/ZH):
 powershell -ExecutionPolicy Bypass -File .\scripts\download_sherpa_models.ps1
 
-# Только Parakeet (быстрый минимум для auto / RU / EN / IT / FR / DE):
+# Только Parakeet (быстрый минимум для Auto / UK / EN / IT / FR / DE):
 powershell -ExecutionPolicy Bypass -File .\scripts\download_sherpa_models.ps1 -IncludeWhisper:$false
 ```
 
@@ -88,8 +92,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\download_sherpa_models.ps1 -I
    powershell -ExecutionPolicy Bypass -File .\scripts\download_model.ps1 -OutFile (Join-Path $RepoRoot "models\HY-MT1.5-1.8B-Q8_0.gguf")
    ```
 3. Проверь/создай `data\settings.json` (если файла ещё нет — запусти приложение один раз или пропиши пути):
-   - `"asr_provider": "sherpa_onnx"`
+   - `"asr_provider": "auto"` *(умный выбор: `RU/EN → GigaAM v4`, `UK/EU → Parakeet`, `BE/JA/ZH → Whisper`)*
+   - `"asr_auto_default": "parakeet"` *(или `"gigaam"`, если приоритет — `RU + EN`)*
    - `"asr_threads": 0` *(авто: половина логических потоков, минимум 4, не больше числа потоков ПК)*
+   - `"gigaam_model_dir"` → путь к `models\gigaam-v4-e2e-rnnt` *(если скачана)*
    - `"sherpa_parakeet_dir"` → путь к `models\sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8`
    - `"sherpa_whisper_dir"` → путь к `models\sherpa-onnx-whisper-turbo` *(если скачана)*
    - `"llama_exe"` → `bin\llama-cpu\llama-server.exe`

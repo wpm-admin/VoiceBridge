@@ -317,9 +317,9 @@ class VoiceBridgeController:
                 self.mic_log.reset()
                 if self.settings.sound_feedback:
                     play_start_sound()
-                # Chunked VAD streaming for fast Parakeet languages; keep single-shot fallback for others
-                if self.settings.live_preview and self.settings.source_lang not in ("ja", "zh"):
-                    if self.asr.resolve_provider_id(self.settings.source_lang) == "sherpa_onnx":
+                # Chunked VAD streaming for fast CPU ASR engines (GigaAM / Parakeet); single-shot for Whisper langs
+                if self.settings.live_preview and self.settings.source_lang not in ("ja", "zh", "be"):
+                    if self.asr.resolve_provider_id(self.settings.source_lang) in ("sherpa_onnx", "gigaam"):
                         self._stream_session = ChunkedStreamSession(
                             recorder=self.recorder,
                             asr=self.asr,
@@ -428,7 +428,7 @@ class VoiceBridgeController:
                     on_stage=lambda stage: self.bridge.dictation_state.emit(stage, ""),
                     prefetched_text=preview_text if use_prefetched else None,
                     prefetched_duration_sec=dur,
-                    prefetched_model_name="sherpa-onnx Parakeet v3 (live)" if use_prefetched else "",
+                    prefetched_model_name=f"{self.asr.describe_route(mode.source_lang)} (live)" if use_prefetched else "",
                 )
                 pasted = copy_and_optionally_paste(
                     res.entry.final_text,

@@ -27,6 +27,8 @@ SUPPORTED_LANGUAGES: dict[str, str] = {
     "auto": "Auto",
     "ru": "Russian (RU)",
     "en": "English (EN)",
+    "uk": "Ukrainian (UK)",
+    "be": "Belarusian (BE)",
     "it": "Italian (IT)",
     "fr": "French (FR)",
     "de": "German (DE)",
@@ -37,6 +39,8 @@ SUPPORTED_LANGUAGES: dict[str, str] = {
 LANGUAGE_ENGLISH_NAMES: dict[str, str] = {
     "ru": "Russian",
     "en": "English",
+    "uk": "Ukrainian",
+    "be": "Belarusian",
     "it": "Italian",
     "fr": "French",
     "de": "German",
@@ -132,18 +136,16 @@ class AppSettings:
     llm_request_timeout_sec: int = 120
     local_only: bool = True
 
-    # ASR ("auto" routes between fast Parakeet and forced-language Whisper when available)
-    asr_provider: str = "auto"  # "auto" | "parakeet" | "sherpa_onnx" | "whisper_cpp"
+    # ASR ("auto" routes between GigaAM v4 RU+EN, Parakeet v3 EU/UK, and Whisper BE/JA/ZH)
+    asr_provider: str = "auto"  # "auto" | "gigaam" | "sherpa_onnx" | "whisper_cpp" | "parakeet"
+    asr_auto_default: str = "parakeet"  # "parakeet" | "gigaam" (preferred engine when source_lang == "auto")
     asr_device: str = "cpu"  # "cpu" | "cuda" | "vulkan"
-    parakeet_model_path: str = (
-        r"D:\Program Files\FluidVoice\data\SpeechModels\parakeet-cpp\tdt-0.6b-v3-q8_0.gguf"
-    )
-    parakeet_cpu_dir: str = (
-        r"D:\Program Files\FluidVoice\data\FluidVoiceData\Runtimes\parakeet-cpp\parakeet-v0.4.0\cpu"
-    )
-    parakeet_cuda_dir: str = (
-        r"D:\Program Files\FluidVoice\data\FluidVoiceData\Runtimes\parakeet-cpp\parakeet-v0.4.0\cuda"
-    )
+    gigaam_model_dir: str = str(MODELS_DIR / "gigaam-v4-e2e-rnnt")
+    gigaam_model_name: str = "gigaam-v4-e2e-rnnt"
+    gigaam_quantization: str = "int8"
+    parakeet_model_path: str = ""
+    parakeet_cpu_dir: str = ""
+    parakeet_cuda_dir: str = ""
     sherpa_parakeet_dir: str = str(MODELS_DIR / "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8")
     sherpa_whisper_dir: str = str(MODELS_DIR / "sherpa-onnx-whisper-turbo")
     asr_threads: int = 0  # 0 = auto from system CPU count (recommended: 4+ logical threads)
@@ -185,7 +187,6 @@ class AppSettings:
     def extra_known_models(self) -> list[str]:
         candidates = [
             str(MODELS_DIR / "HY-MT1.5-1.8B-Q8_0.gguf"),
-            r"D:\Program Files\FluidVoice\data\FluidVoiceData\FluidIntelligence\Models\fluid-1-mini-q6_k.gguf",
         ]
         found: list[str] = []
         if MODELS_DIR.exists():

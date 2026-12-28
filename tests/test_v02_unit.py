@@ -336,6 +336,7 @@ class TestASRAdaptersAndRouter(unittest.TestCase):
             w_model.write_bytes(b"model")
             settings = AppSettings(
                 asr_provider="auto",
+                gigaam_model_dir=str(Path(td) / "missing_gigaam"),
                 whisper_cli_exe=str(w_exe),
                 whisper_model_path=str(w_model),
                 sherpa_parakeet_dir=str(Path(td) / "missing_parakeet"),
@@ -352,12 +353,143 @@ class TestASRAdaptersAndRouter(unittest.TestCase):
             s_parakeet.mkdir()
             settings_sherpa = AppSettings(
                 asr_provider="auto",
+                gigaam_model_dir=str(Path(td) / "missing_gigaam"),
                 sherpa_parakeet_dir=str(s_parakeet),
                 sherpa_whisper_dir=str(Path(td) / "missing_whisper"),
                 whisper_cli_exe=str(Path(td) / "missing_whisper.exe"),
                 whisper_model_path=str(Path(td) / "missing_whisper.bin"),
             )
             self.assertEqual(ASRManager(settings_sherpa).resolve_provider_id("auto"), "sherpa_onnx")
+
+    def test_uk_and_be_languages_and_smart_gigaam_routing(self) -> None:
+        from voicebridge.asr.manager import ASRManager, asr_model_statuses, describe_asr_route
+        from voicebridge.asr.sherpa import SherpaOnnxProvider
+        from voicebridge.config import LANGUAGE_ENGLISH_NAMES, SUPPORTED_LANGUAGES
+
+        self.assertIn("uk", SUPPORTED_LANGUAGES)
+        self.assertIn("be", SUPPORTED_LANGUAGES)
+        self.assertEqual(LANGUAGE_ENGLISH_NAMES["uk"], "Ukrainian")
+        self.assertEqual(LANGUAGE_ENGLISH_NAMES["be"], "Belarusian")
+
+        with tempfile.TemporaryDirectory() as td:
+            g_dir = Path(td) / "gigaam"
+            g_dir.mkdir()
+            (g_dir / "v4_rnnt_encoder.int8.onnx").write_bytes(b"fake-onnx")
+            p_dir = Path(td) / "sherpa_parakeet"
+            w_dir = Path(td) / "sherpa_whisper"
+            p_dir.mkdir()
+            w_dir.mkdir()
+
+            sherpa = SherpaOnnxProvider(parakeet_dir=p_dir, whisper_dir=w_dir)
+            self.assertEqual(sherpa.select_engine_kind("uk"), "parakeet")
+            self.assertEqual(sherpa.select_engine_kind("be"), "whisper")
+
+            # Default for general users: auto -> Parakeet, ru/en -> GigaAM, uk -> Parakeet, be -> Whisper
+            s_default = AppSettings(
+                asr_provider="auto",
+                asr_auto_default="parakeet",
+                gigaam_model_dir=str(g_dir),
+                sherpa_parakeet_dir=str(p_dir),
+                sherpa_whisper_dir=str(w_dir),
+                whisper_cli_exe=str(Path(td) / "missing.exe"),
+                whisper_model_path=str(Path(td) / "missing.bin"),
+            )
+            mgr = ASRManager(s_default)
+            self.assertEqual(mgr.resolve_provider_id("auto"), "sherpa_onnx")
+            self.assertEqual(mgr.resolve_provider_id("ru"), "gigaam")
+            self.assertEqual(mgr.resolve_provider_id("en"), "gigaam")
+            self.assertEqual(mgr.resolve_provider_id("uk"), "sherpa_onnx")
+            self.assertEqual(mgr.resolve_provider_id("be"), "sherpa_onnx")
+            self.assertIn("GigaAM", describe_asr_route(s_default, "ru"))
+            self.assertIn("Parakeet", describe_asr_route(s_default, "uk"))
+            self.assertIn("Whisper", describe_asr_route(s_default, "be"))
+
+            st = asr_model_statuses(s_default)
+            self.assertTrue(st["gigaam"])
+            self.assertTrue(st["sherpa_parakeet"])
+            self.assertTrue(st["sherpa_whisper"])
+            self.assertFalse(st["whisper_cpp"])
+
+            # User preference: auto -> GigaAM (for RU+EN-first workflow)
+            s_giga_auto = AppSettings(
+                asr_provider="auto",
+                asr_auto_default="gigaam",
+                gigaam_model_dir=str(g_dir),
+                sherpa_parakeet_dir=str(p_dir),
+                sherpa_whisper_dir=str(w_dir),
+                whisper_cli_exe=str(Path(td) / "missing.exe"),
+                whisper_model_path=str(Path(td) / "missing.bin"),
+            )
+            self.assertEqual(ASRManager(s_giga_auto).resolve_provider_id("auto"), "gigaam")
+            self.assertEqual(ASRManager(s_giga_auto).resolve_provider_id("uk"), "sherpa_onnx")
+
+            # Users who prefer Parakeet even for RU can choose explicit sherpa_onnx
+            s_force_parakeet = AppSettings(
+                asr_provider="sherpa_onnx",
+                gigaam_model_dir=str(g_dir),
+                sherpa_parakeet_dir=str(p_dir),
+                sherpa_whisper_dir=str(w_dir),
+            )
+            self.assertEqual(ASRManager(s_force_parakeet).resolve_provider_id("ru"), "sherpa_onnx")
+
+    def test_gigaam_provider_samples_and_ram_unload_on_switch(self) -> None:
+        import numpy as np
+        from voicebridge.asr.gigaam import GigaAMProvider
+        from voicebridge.asr.manager import ASRManager
+
+        with tempfile.TemporaryDirectory() as td:
+            missing = Path(td) / "no_model"
+            p_missing = GigaAMProvider(model_dir=missing)
+            self.assertFalse(p_missing.has_model())
+            with self.assertRaises(FileNotFoundError):
+                p_missing.load()
+
+            g_dir = Path(td) / "gigaam"
+            g_dir.mkdir()
+            (g_dir / "encoder.int8.onnx").write_bytes(b"fake")
+
+            class _FakeModel:
+                def __init__(self) -> None:
+                    self.calls: list[tuple[int, int]] = []
+
+                def recognize(self, arr, sample_rate: int = 16000):
+                    self.calls.append((len(arr), sample_rate))
+                    return "Привет, world!"
+
+            fake_model = _FakeModel()
+            prov = GigaAMProvider(model_dir=g_dir, model_name="gigaam-v4-e2e-rnnt", num_threads=4)
+            prov._model = fake_model  # inject mock model
+            self.assertTrue(prov.is_loaded())
+
+            pcm = np.zeros(16000, dtype=np.int16)
+            res = prov.transcribe_samples(pcm, 16000, language="ru")
+            self.assertEqual(res.text, "Привет, world!")
+            self.assertAlmostEqual(res.duration_sec, 1.0, places=2)
+            self.assertIn("gigaam-v4-e2e-rnnt", res.model_name)
+            self.assertEqual(fake_model.calls, [(16000, 16000)])
+
+            prov.close()
+            self.assertFalse(prov.is_loaded())
+
+            # Verify ASRManager closes the previous provider when switching provider_id
+            p_dir = Path(td) / "sherpa_parakeet"
+            p_dir.mkdir()
+            s = AppSettings(
+                asr_provider="auto",
+                gigaam_model_dir=str(g_dir),
+                sherpa_parakeet_dir=str(p_dir),
+                sherpa_whisper_dir=str(Path(td) / "missing_w"),
+                whisper_cli_exe=str(Path(td) / "missing.exe"),
+                whisper_model_path=str(Path(td) / "missing.bin"),
+            )
+            mgr = ASRManager(s)
+            p_ru = mgr.get_provider("ru")
+            self.assertIsInstance(p_ru, GigaAMProvider)
+            p_ru._model = fake_model
+            self.assertTrue(p_ru.is_loaded())
+            p_uk = mgr.get_provider("uk")
+            self.assertNotIsInstance(p_uk, GigaAMProvider)
+            self.assertFalse(p_ru.is_loaded())
 
 
 class TestTTSSeam(unittest.TestCase):

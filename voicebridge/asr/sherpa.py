@@ -24,7 +24,7 @@ class SherpaOnnxProvider:
     - explicit language   -> Whisper ONNX (forced `language="..."`, covers IT/RU/EN/FR/DE/JA/ZH)
     """
 
-    supported_languages = ("auto", "ru", "en", "it", "fr", "de", "ja", "zh")
+    supported_languages = ("auto", "ru", "en", "uk", "be", "it", "fr", "de", "ja", "zh")
 
     def __init__(
         self,

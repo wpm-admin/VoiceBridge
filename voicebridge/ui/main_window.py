@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_NAME, __version__
+from ..asr import asr_model_statuses, describe_asr_route
 from ..audio import list_input_devices, resolve_input_device
 from ..config import (
     SUPPORTED_LANGUAGES,
@@ -783,15 +784,27 @@ class MainWindow(QMainWindow):
         asr_card.setObjectName("Card")
         af = QFormLayout(asr_card)
         af.setContentsMargins(16, 14, 16, 14)
+        self._asr_form = af
         self.st_asr_provider = QComboBox()
-        self.st_asr_provider.addItem("Авто (Parakeet для Auto + Whisper для фикс. языка)", "auto")
-        self.st_asr_provider.addItem("parakeet.dll (FluidVoice, только автоязык)", "parakeet")
+        self.st_asr_provider.addItem("Авто (GigaAM RU+EN · Parakeet UK/EU · Whisper BE/JA/ZH)", "auto")
+        self.st_asr_provider.addItem("GigaAM v4 e2e (onnx-asr, CPU: RU + EN)", "gigaam")
         self.st_asr_provider.addItem("sherpa-onnx (CPU: Parakeet + Whisper ONNX)", "sherpa_onnx")
         self.st_asr_provider.addItem("whisper.cpp (CPU/Vulkan, фикс. язык)", "whisper_cpp")
+        self.st_asr_provider.addItem("parakeet.dll (легаси, только автоязык)", "parakeet")
+        self.st_asr_auto_default = QComboBox()
+        self.st_asr_auto_default.addItem("Parakeet v3 (25 языков — по умолчанию)", "parakeet")
+        self.st_asr_auto_default.addItem("GigaAM v4 e2e (RU + EN)", "gigaam")
+        self.st_asr_route_hint = QLabel()
+        self.st_asr_route_hint.setWordWrap(True)
+        self.st_asr_route_hint.setObjectName("Muted")
         self.st_asr_device = QComboBox()
         self.st_asr_device.addItem("CPU (0 VRAM, рекомендуется)", "cpu")
         self.st_asr_device.addItem("Vulkan (GPU для whisper.cpp)", "vulkan")
         self.st_asr_device.addItem("CUDA (GPU для parakeet.dll)", "cuda")
+        self.st_gigaam_model = QComboBox()
+        self.st_gigaam_model.setEditable(True)
+        self.st_gigaam_model.addItems(["gigaam-v4-e2e-rnnt", "gigaam-v4-e2e-ctc", "gigaam-v3-e2e-rnnt"])
+        self.st_gigaam_dir = QLineEdit()
         self.st_parakeet_model = QLineEdit()
         self.st_sherpa_parakeet = QLineEdit()
         self.st_sherpa_whisper = QLineEdit()
@@ -799,13 +812,30 @@ class MainWindow(QMainWindow):
         self.st_whisper_model = QLineEdit()
         self.st_mpv_path = QLineEdit()
         af.addRow("Движок ASR:", self.st_asr_provider)
+        af.addRow("В «Auto» предпочитать:", self.st_asr_auto_default)
+        af.addRow("Активная модель:", self.st_asr_route_hint)
         af.addRow("Устройство ASR:", self.st_asr_device)
-        af.addRow("Parakeet GGUF:", self.st_parakeet_model)
+        af.addRow("GigaAM модель:", self.st_gigaam_model)
+        af.addRow("GigaAM папка:", self.st_gigaam_dir)
         af.addRow("sherpa Parakeet папка:", self.st_sherpa_parakeet)
         af.addRow("sherpa Whisper папка:", self.st_sherpa_whisper)
+        af.addRow("Parakeet GGUF:", self.st_parakeet_model)
         af.addRow("whisper-cli.exe:", self.st_whisper_cli)
         af.addRow("Whisper модель (.bin):", self.st_whisper_model)
         af.addRow("mpv.com (для видео):", self.st_mpv_path)
+        for sig in (
+            self.st_asr_provider.currentIndexChanged,
+            self.st_asr_auto_default.currentIndexChanged,
+            self.st_asr_device.currentIndexChanged,
+            self.st_gigaam_model.currentTextChanged,
+            self.st_gigaam_dir.textChanged,
+            self.st_sherpa_parakeet.textChanged,
+            self.st_sherpa_whisper.textChanged,
+            self.st_parakeet_model.textChanged,
+            self.st_whisper_cli.textChanged,
+            self.st_whisper_model.textChanged,
+        ):
+            sig.connect(self._refresh_asr_settings_ui)
         lay.addWidget(asr_card)
 
         # UX card
@@ -873,7 +903,9 @@ class MainWindow(QMainWindow):
             self.st_llm_threads,
             self.st_llm_ctx,
             self.st_asr_provider,
+            self.st_asr_auto_default,
             self.st_asr_device,
+            self.st_gigaam_model,
             self.st_theme,
             self.st_mic,
             self.st_paste_delay,
@@ -892,6 +924,7 @@ class MainWindow(QMainWindow):
             "Переключить на светлую тему" if self._theme == "dark" else "Переключить на тёмную тему"
         )
         self.dict_test_out.setStyleSheet(f"color: {pal.accent}; padding-top: 2px;")
+        self._refresh_asr_settings_ui()
         ti = self.st_theme.findData(self._theme)
         if ti >= 0 and self.st_theme.currentIndex() != ti:
             self.st_theme.blockSignals(True)
@@ -1059,9 +1092,73 @@ class MainWindow(QMainWindow):
             kind = detect_model_kind(self._settings.llm_model_path, override=self._settings.llm_model_kind)
             if kind == "mt":
                 parts.append("Очистка: быстрый фильтр (0 мс), переводчик не нужен.")
-        if src in ("ja", "zh") and not self._asr_supports_forced_lang:
-            parts.append("Для JA/ZH подключите Whisper.")
+        if src in ("be", "ja", "zh") and not self._asr_supports_forced_lang:
+            parts.append("Для BE/JA/ZH подключите Whisper.")
+        route = describe_asr_route(self._settings, src)
+        parts.append(f"ASR: {route}.")
         self.mode_hint_lbl.setText(" ".join(parts) or "Перевод выкл. → текст останется на языке речи.")
+        if hasattr(self, "_asr_form"):
+            self._refresh_asr_settings_ui()
+
+    def _draft_asr_settings(self) -> AppSettings:
+        return AppSettings(
+            asr_provider=str(self.st_asr_provider.currentData() or "auto"),
+            asr_auto_default=str(self.st_asr_auto_default.currentData() or "parakeet"),
+            asr_device=str(self.st_asr_device.currentData() or "cpu"),
+            gigaam_model_dir=self.st_gigaam_dir.text().strip(),
+            gigaam_model_name=self.st_gigaam_model.currentText().strip() or "gigaam-v4-e2e-rnnt",
+            gigaam_quantization=self._settings.gigaam_quantization,
+            parakeet_model_path=self.st_parakeet_model.text().strip(),
+            parakeet_cpu_dir=self._settings.parakeet_cpu_dir,
+            parakeet_cuda_dir=self._settings.parakeet_cuda_dir,
+            sherpa_parakeet_dir=self.st_sherpa_parakeet.text().strip(),
+            sherpa_whisper_dir=self.st_sherpa_whisper.text().strip(),
+            asr_threads=self._settings.asr_threads,
+            whisper_cli_exe=self.st_whisper_cli.text().strip(),
+            whisper_model_path=self.st_whisper_model.text().strip(),
+        )
+
+    def _refresh_asr_settings_ui(self, *_args) -> None:
+        if not hasattr(self, "_asr_form"):
+            return
+        draft = self._draft_asr_settings()
+        provider = (draft.asr_provider or "auto").strip().lower()
+        statuses = asr_model_statuses(draft)
+        src = str(self.mode_src_combo.currentData() or self._settings.source_lang or "auto")
+        src_lbl = "Auto" if src == "auto" else src.upper()
+        active_route = describe_asr_route(draft, src)
+
+        self._asr_form.setRowVisible(self.st_asr_auto_default, provider == "auto")
+        self._asr_form.setRowVisible(self.st_asr_device, provider in ("whisper_cpp", "parakeet"))
+        self._asr_form.setRowVisible(self.st_gigaam_model, provider in ("auto", "gigaam"))
+        self._asr_form.setRowVisible(self.st_gigaam_dir, provider in ("auto", "gigaam"))
+        self._asr_form.setRowVisible(self.st_sherpa_parakeet, provider in ("auto", "sherpa_onnx"))
+        self._asr_form.setRowVisible(self.st_sherpa_whisper, provider in ("auto", "sherpa_onnx"))
+        self._asr_form.setRowVisible(self.st_parakeet_model, provider == "parakeet")
+        show_wcpp = provider == "whisper_cpp" or (provider == "auto" and statuses["whisper_cpp"])
+        self._asr_form.setRowVisible(self.st_whisper_cli, show_wcpp)
+        self._asr_form.setRowVisible(self.st_whisper_model, show_wcpp)
+
+        def _mark(ok: bool, name: str) -> str:
+            return f"{'✓' if ok else '✗'} {name}"
+
+        badges = "  ·  ".join(
+            [
+                _mark(statuses["gigaam"], "GigaAM v4"),
+                _mark(statuses["sherpa_parakeet"], "Parakeet ONNX"),
+                _mark(statuses["sherpa_whisper"], "Whisper ONNX"),
+            ]
+        )
+        lines = [f"Сейчас для «{src_lbl}» → {active_route}"]
+        if provider == "auto":
+            lines.append("Авто: RU/EN → GigaAM · UK/EU → Parakeet · BE/JA/ZH → Whisper")
+        lines.append(f"На диске: {badges}")
+        self.st_asr_route_hint.setText("\n".join(lines))
+        pal = get_palette(self._theme)
+        self.st_asr_route_hint.setStyleSheet(
+            f"color: {pal.accent}; background: {pal.badge_bg}; "
+            f"border: 1px solid {pal.border}; border-radius: 8px; padding: 6px 10px;"
+        )
 
     def _on_mode_control_changed(self, *_args) -> None:
         tr = self.mode_translate_chk.isChecked()
@@ -1141,14 +1238,22 @@ class MainWindow(QMainWindow):
         self.st_llm_autostart.setChecked(s.llm_auto_start)
         self.st_local_only.setChecked(s.local_only)
         self.st_asr_provider.setCurrentIndex(max(0, self.st_asr_provider.findData(s.asr_provider)))
+        self.st_asr_auto_default.setCurrentIndex(
+            max(0, self.st_asr_auto_default.findData(s.asr_auto_default))
+        )
         di = self.st_asr_device.findData(s.asr_device)
         self.st_asr_device.setCurrentIndex(max(0, di))
+        if self.st_gigaam_model.findText(s.gigaam_model_name) < 0 and s.gigaam_model_name:
+            self.st_gigaam_model.addItem(s.gigaam_model_name)
+        self.st_gigaam_model.setCurrentText(s.gigaam_model_name or "gigaam-v4-e2e-rnnt")
+        self.st_gigaam_dir.setText(s.gigaam_model_dir)
         self.st_parakeet_model.setText(s.parakeet_model_path)
         self.st_sherpa_parakeet.setText(s.sherpa_parakeet_dir)
         self.st_sherpa_whisper.setText(s.sherpa_whisper_dir)
         self.st_whisper_cli.setText(s.whisper_cli_exe)
         self.st_whisper_model.setText(s.whisper_model_path)
         self.st_mpv_path.setText(s.mpv_path)
+        self._refresh_asr_settings_ui()
         self.st_hotkey.setText(s.hotkey)
         self.hotkey_badge.setText(f"Хоткей: {s.hotkey}")
         self.apply_theme(s.theme)
@@ -1464,6 +1569,7 @@ class MainWindow(QMainWindow):
         mic_name, mic_idx = str(mic_data[0] or ""), mic_data[1]
         s = AppSettings(
             llama_server_exe=self.st_llama_exe.text().strip(),
+            llama_vulkan_exe=self._settings.llama_vulkan_exe,
             llm_model_path=self.st_llm_model.currentText().strip(),
             llm_backend=str(self.st_llm_backend.currentData() or "cpu"),
             llm_model_kind=str(self.st_llm_model_kind.currentData() or "auto"),
@@ -1474,12 +1580,17 @@ class MainWindow(QMainWindow):
             llm_auto_start=self.st_llm_autostart.isChecked(),
             local_only=self.st_local_only.isChecked(),
             asr_provider=str(self.st_asr_provider.currentData() or "auto"),
+            asr_auto_default=str(self.st_asr_auto_default.currentData() or "parakeet"),
             asr_device=str(self.st_asr_device.currentData() or "cpu"),
+            gigaam_model_dir=self.st_gigaam_dir.text().strip(),
+            gigaam_model_name=self.st_gigaam_model.currentText().strip() or "gigaam-v4-e2e-rnnt",
+            gigaam_quantization=self._settings.gigaam_quantization,
             parakeet_model_path=self.st_parakeet_model.text().strip(),
             parakeet_cpu_dir=self._settings.parakeet_cpu_dir,
             parakeet_cuda_dir=self._settings.parakeet_cuda_dir,
             sherpa_parakeet_dir=self.st_sherpa_parakeet.text().strip(),
             sherpa_whisper_dir=self.st_sherpa_whisper.text().strip(),
+            asr_threads=self._settings.asr_threads,
             whisper_cli_exe=self.st_whisper_cli.text().strip(),
             whisper_model_path=self.st_whisper_model.text().strip(),
             mpv_path=self.st_mpv_path.text().strip(),
