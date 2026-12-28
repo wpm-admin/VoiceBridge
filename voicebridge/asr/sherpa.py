@@ -179,10 +179,17 @@ class SherpaOnnxProvider:
             )
             stream = recognizer.create_stream()
             stream.accept_waveform(int(sample_rate), arr)
-            if hasattr(recognizer, "decode_stream"):
-                recognizer.decode_stream(stream)
+            decode_stream = getattr(recognizer, "decode_stream", None)
+            if callable(decode_stream):
+                decode_stream(stream)
             else:
-                recognizer.decode(stream)
+                decode_legacy = getattr(recognizer, "decode", None)
+                if callable(decode_legacy):
+                    decode_legacy(stream)
+                else:
+                    raise AttributeError(
+                        "sherpa-onnx OfflineRecognizer has neither decode_stream nor decode"
+                    )
             text = str(stream.result.text).strip()
             detected = str(getattr(stream.result, "lang", "") or language)
 

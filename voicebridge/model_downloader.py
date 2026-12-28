@@ -298,7 +298,7 @@ def download_model(
         if on_progress:
             on_progress(15, f"Загрузка {spec.onnx_model_name} ({spec.quantization})…")
         try:
-            from onnx_asr.loader import create_asr_resolver
+            from onnx_asr.model_specs import create_asr_resolver
         except ImportError as exc:
             raise RuntimeError(
                 "Пакет onnx-asr не установлен. Установите: pip install \"onnx-asr[cpu,hub]\""

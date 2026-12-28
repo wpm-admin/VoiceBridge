@@ -24,8 +24,12 @@ class ASRResult:
 
 class ASRProvider(Protocol):
     name: str
-    supported_languages: tuple[str, ...]
-    supports_forced_language: bool
+
+    @property
+    def supported_languages(self) -> tuple[str, ...]: ...
+
+    @property
+    def supports_forced_language(self) -> bool: ...
 
     def load(self) -> None: ...
 

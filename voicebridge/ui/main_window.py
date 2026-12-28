@@ -1478,6 +1478,7 @@ class MainWindow(QMainWindow):
         self.st_whisper_cli = QLineEdit()
         self.st_whisper_model = QLineEdit()
         self.st_mpv_path = QLineEdit()
+        self.st_mpv_path.setPlaceholderText("Пусто = автопоиск mpv / ffmpeg в PATH")
         af.addRow("Движок ASR:", self.st_asr_provider)
         af.addRow("В «Auto» предпочитать:", self.st_asr_auto_default)
         af.addRow("Активная модель:", self.st_asr_route_hint)

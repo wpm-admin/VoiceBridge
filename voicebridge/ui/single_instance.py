@@ -60,7 +60,7 @@ class SingleInstanceGuard(QObject):
             if conn is None:
                 continue
             conn.waitForReadyRead(100)
-            payload = bytes(conn.readAll()).decode("utf-8", errors="ignore").strip().upper()
+            payload = bytes(conn.readAll().data()).decode("utf-8", errors="ignore").strip().upper()
             conn.disconnectFromServer()
             conn.deleteLater()
             if payload in ("", "SHOW") and self._on_activate is not None:

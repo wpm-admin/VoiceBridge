@@ -5,7 +5,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, cast
 
 from .asr.base import ASRResult
 from .config import DictionaryRule, ModeConfig
@@ -119,7 +119,7 @@ class ChunkedStreamSession:
     def _transcribe_samples(self, samples, sample_rate: int) -> ASRResult:
         fn = getattr(self._asr, "transcribe_samples", None)
         if callable(fn):
-            return fn(samples, sample_rate, language=self._mode.source_lang)
+            return cast(ASRResult, fn(samples, sample_rate, language=self._mode.source_lang))
         raise RuntimeError("ASR провайдер не поддерживает transcribe_samples")
 
     def _emit_preview(self) -> None:

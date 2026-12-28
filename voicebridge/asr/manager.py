@@ -4,6 +4,7 @@ import threading
 import uuid
 import wave
 from pathlib import Path
+from typing import cast
 
 from ..config import TMP_DIR, AppSettings
 from .base import ASRProvider, ASRResult
@@ -249,7 +250,7 @@ class ASRManager:
         provider = self.get_provider(language=language)
         fn = getattr(provider, "transcribe_samples", None)
         if callable(fn):
-            return fn(samples, sample_rate, language=language)
+            return cast(ASRResult, fn(samples, sample_rate, language=language))
 
         import numpy as np
 

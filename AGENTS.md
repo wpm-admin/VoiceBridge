@@ -91,16 +91,17 @@ powershell -ExecutionPolicy Bypass -File .\scripts\download_sherpa_models.ps1 -I
    $RepoRoot = (Get-Location).Path
    powershell -ExecutionPolicy Bypass -File .\scripts\download_model.ps1 -OutFile (Join-Path $RepoRoot "models\HY-MT1.5-1.8B-Q8_0.gguf")
    ```
-3. Проверь/создай `data\settings.json` (если файла ещё нет — запусти приложение один раз или пропиши пути):
+3. Проверь/создай `data\settings.json` (образец всех ключей: `docs/settings.example.json`; если файла ещё нет — запусти приложение один раз или пропиши пути):
    - `"asr_provider": "auto"` *(умный выбор: `RU/EN → GigaAM v4`, `UK/EU → Parakeet`, `BE/JA/ZH → Whisper`)*
    - `"asr_auto_default": "parakeet"` *(или `"gigaam"`, если приоритет — `RU + EN`)*
    - `"asr_threads": 0` *(авто: половина логических потоков, минимум 4, не больше числа потоков ПК)*
    - `"gigaam_model_dir"` → путь к `models\gigaam-v4-e2e-rnnt` *(если скачана)*
    - `"sherpa_parakeet_dir"` → путь к `models\sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8`
    - `"sherpa_whisper_dir"` → путь к `models\sherpa-onnx-whisper-turbo` *(если скачана)*
-   - `"llama_exe"` → `bin\llama-cpu\llama-server.exe`
+   - `"llama_server_exe"` → `bin\llama-cpu\llama-server.exe`
    - `"llama_vulkan_exe"` → `bin\llama-vulkan\llama-server.exe`
-   - `"llm_model"` → `models\HY-MT1.5-1.8B-Q8_0.gguf`
+   - `"llm_model_path"` → `models\HY-MT1.5-1.8B-Q8_0.gguf`
+   - `"mpv_path": ""` *(пусто = автопоиск `mpv` / `ffmpeg` в `PATH`)*
    - `"local_only": true`
 
 ### Шаг 4. Проверка и запуск
@@ -144,4 +145,4 @@ powershell -ExecutionPolicy Bypass -File .\scripts\download_sherpa_models.ps1 -I
   - В функциональных тестах передавай `timing_log=False`, чтобы не засорять `data/voicebridge.log`.
   - `live_preview.py` ограничен `max_total_sec = 12.0` и сохраняет готовый результат при `Stop` посреди декодирования; учитывай `self._lock` в `sherpa-onnx`.
   - `llm_server.py`: если `http://127.0.0.1:18080/v1/models` уже отвечает — подключаемся и **не гасим** чужой процесс при выходе; при снятой галочке «Переводить» собственный `llama-server` автоматически выключается.
-- **UX-инварианты:** рыжая улыбающаяся иконка + `SetCurrentProcessExplicitAppUserModelID`, шрифт `Rubik`, темы Dark/Light, двухстрочная шапка без обрезки вкладок, сворачиваемая панель переводчика, single-instance через `QLocalServer` (`UserAccessOption`), отключённое колесо мыши на полях «Настроек».
+- **UX-инварианты:** рыжая улыбающаяся иконка + `SetCurrentProcessExplicitAppUserModelID`, встроенный шрифт `Onest` (`voicebridge/assets/fonts/`), цветовая схема по умолчанию `VoiceBridge Orange` (+ `Aurora Ink` / `Nordic Fjord`) в Dark/Light с DWM-заголовком, адаптивная навигация (`auto/top/left/right`) без обрезки вкладок, нативный `ToggleSwitch` для «Перевод» и «Очистка», спокойная оранжевая подсветка записи (без красных рамок/текста), сворачиваемая панель переводчика, single-instance через `QLocalServer` (`UserAccessOption`), отключённое колесо мыши на полях «Настроек».

@@ -100,7 +100,7 @@ class HistoryStore:
                     float(duration_sec),
                 ),
             )
-            entry_id = int(cur.lastrowid)
+            entry_id = int(cur.lastrowid or 0)
             conn.commit()
         return HistoryEntry(
             id=entry_id,
