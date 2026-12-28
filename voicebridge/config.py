@@ -165,6 +165,7 @@ class AppSettings:
 
     # Dictation UX
     theme: str = "dark"  # "dark" | "light"
+    color_scheme: str = "aurora"  # "aurora" | "soundstage" | "nordic"
     nav_layout: str = "auto"  # "auto" | "top" | "left" | "right"
     sound_feedback: bool = True
     live_preview: bool = True

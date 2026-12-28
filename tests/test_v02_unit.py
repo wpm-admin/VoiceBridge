@@ -763,15 +763,16 @@ class TestLivePreview(unittest.TestCase):
 
 class TestThemeQss(unittest.TestCase):
     def test_dark_and_light_tables_define_alternate_row_color(self) -> None:
-        from voicebridge.ui.theme import build_qss, get_palette
+        from voicebridge.ui.theme import COLOR_SCHEMES, build_qss, get_palette
 
-        for mode in ("dark", "light"):
-            pal = get_palette(mode)
-            qss = build_qss(mode)
-            self.assertIn(f"alternate-background-color: {pal.table_alt};", qss)
-            if mode == "dark":
-                # Dark mode must never fall back to white stripes
-                self.assertNotEqual(pal.table_alt.lower(), "#ffffff")
+        for sc_id, _lbl in COLOR_SCHEMES:
+            for mode in ("dark", "light"):
+                pal = get_palette(mode, sc_id)
+                qss = build_qss(mode, sc_id)
+                self.assertIn(f"alternate-background-color: {pal.table_alt};", qss)
+                if mode == "dark":
+                    # Dark mode must never fall back to white stripes
+                    self.assertNotEqual(pal.table_alt.lower(), "#ffffff")
 
     def test_main_window_theme_switch_refreshes_status_badge_and_split_mode(self) -> None:
         import os
@@ -784,12 +785,12 @@ class TestThemeQss(unittest.TestCase):
         from voicebridge.ui.theme import get_palette
 
         QApplication.instance() or QApplication([])
-        win = MainWindow(AppSettings(theme="dark"), default_presets(), [])
+        win = MainWindow(AppSettings(theme="dark", color_scheme="aurora"), default_presets(), [])
         try:
             win.set_dictation_state("idle", "Готово за 1.2 с (вставлено).")
-            self.assertIn(get_palette("dark").ok_soft, win.asr_state_lbl.styleSheet())
-            win.apply_theme("light")
-            self.assertIn(get_palette("light").ok_soft, win.asr_state_lbl.styleSheet())
+            self.assertIn(get_palette("dark", "aurora").text, win.asr_state_lbl.styleSheet())
+            win.apply_theme("light", "nordic")
+            self.assertIn(get_palette("light", "nordic").text, win.asr_state_lbl.styleSheet())
 
             win.sync_mode(ModeConfig(source_lang="ru", translate_enabled=True, target_lang="en"))
             self.assertTrue(win._doc_split_mode)

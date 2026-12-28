@@ -43,7 +43,7 @@ from .main_window import MainWindow
 from .model_wizard import ModelManagerDialog
 from .overlay import FloatingOverlay
 from .single_instance import SingleInstanceGuard
-from .theme import build_qss
+from .theme import build_qss, normalize_color_scheme
 
 
 def _set_windows_app_id() -> None:
@@ -101,7 +101,7 @@ class VoiceBridgeController:
         self.app.setQuitOnLastWindowClosed(False)
 
         self.settings = load_settings()
-        self.app.setStyleSheet(build_qss(self.settings.theme))
+        self.app.setStyleSheet(build_qss(self.settings.theme, self.settings.color_scheme))
         self.presets = load_presets()
         self.rules = load_dictionary()
         self.history = HistoryStore()
@@ -128,7 +128,7 @@ class VoiceBridgeController:
         self.window.set_asr_capabilities(self.asr.supports_forced_language())
 
         self.overlay = FloatingOverlay()
-        self.overlay.apply_theme(self.settings.theme)
+        self.overlay.apply_theme(self.settings.theme, self.settings.color_scheme)
         self.overlay.set_mode(self.settings.current_mode())
 
         self.tray = QSystemTrayIcon(self.icon, self.app)
@@ -196,6 +196,7 @@ class VoiceBridgeController:
         self.window.server_stop_requested.connect(self.stop_server_async)
         self.window.mode_changed.connect(self.update_mode)
         self.window.theme_changed.connect(self.set_theme)
+        self.window.color_scheme_changed.connect(self.set_color_scheme)
         self.window.nav_layout_changed.connect(self.set_nav_layout)
         self.window.compute_mode_changed.connect(self.set_compute_mode)
         self.window.settings_saved.connect(self._on_settings_saved)
@@ -226,6 +227,7 @@ class VoiceBridgeController:
         dlg = ModelManagerDialog(
             models_dir=MODELS_DIR,
             theme=self.settings.theme,
+            color_scheme=self.settings.color_scheme,
             first_run=first_run,
             on_before_delete=_release_before_delete,
             parent=self.window,
@@ -548,9 +550,17 @@ class VoiceBridgeController:
         normalized = "light" if (theme or "").strip().lower() == "light" else "dark"
         self.settings.theme = normalized
         save_settings(self.settings)
-        self.app.setStyleSheet(build_qss(normalized))
-        self.window.apply_theme(normalized)
-        self.overlay.apply_theme(normalized)
+        self.app.setStyleSheet(build_qss(normalized, self.settings.color_scheme))
+        self.window.apply_theme(normalized, self.settings.color_scheme)
+        self.overlay.apply_theme(normalized, self.settings.color_scheme)
+
+    def set_color_scheme(self, scheme: str) -> None:
+        normalized = normalize_color_scheme(scheme)
+        self.settings.color_scheme = normalized
+        save_settings(self.settings)
+        self.app.setStyleSheet(build_qss(self.settings.theme, normalized))
+        self.window.apply_theme(self.settings.theme, normalized)
+        self.overlay.apply_theme(self.settings.theme, normalized)
 
     def set_nav_layout(self, nav_layout: str) -> None:
         val = (nav_layout or "auto").strip().lower()
@@ -600,13 +610,13 @@ class VoiceBridgeController:
     def _on_settings_saved(self, s: AppSettings) -> None:
         self.settings = s
         save_settings(s)
-        self.app.setStyleSheet(build_qss(s.theme))
+        self.app.setStyleSheet(build_qss(s.theme, s.color_scheme))
         self.llm.update_settings(s)
         self.asr.update_settings(s)
         self.window.set_server_backend_label(self.llm.backend_label())
         self.window.set_asr_capabilities(self.asr.supports_forced_language())
         self.window.sync_settings(s)
-        self.overlay.apply_theme(s.theme)
+        self.overlay.apply_theme(s.theme, s.color_scheme)
         self.overlay.set_mode(s.current_mode())
         self._apply_hotkey()
         if s.show_overlay:

@@ -128,6 +128,10 @@ class TestControllerIntegration(unittest.TestCase):
                 self.assertEqual(ctrl.settings.nav_layout, "right")
                 ctrl.set_nav_layout("auto")
                 self.assertEqual(ctrl.settings.nav_layout, "auto")
+                ctrl.set_color_scheme("nordic")
+                self.assertEqual(ctrl.settings.color_scheme, "nordic")
+                ctrl.set_color_scheme("aurora")
+                self.assertEqual(ctrl.settings.color_scheme, "aurora")
 
                 # 4. Save settings via real MainWindow._save_settings() signal
                 ctrl.window.st_asr_auto_default.setCurrentIndex(

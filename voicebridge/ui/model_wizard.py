@@ -41,6 +41,7 @@ class ModelManagerDialog(QDialog):
         *,
         models_dir: Path = MODELS_DIR,
         theme: str = "dark",
+        color_scheme: str = "aurora",
         first_run: bool = False,
         on_before_delete: Callable[[ModelSpec], None] | None = None,
         parent=None,
@@ -48,6 +49,7 @@ class ModelManagerDialog(QDialog):
         super().__init__(parent)
         self.models_dir = Path(models_dir)
         self._theme = theme
+        self._color_scheme = color_scheme
         self._first_run = first_run
         self._on_before_delete = on_before_delete
         self._cancel_event = threading.Event()
@@ -75,10 +77,10 @@ class ModelManagerDialog(QDialog):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        apply_windows_titlebar_theme(self, self._theme)
+        apply_windows_titlebar_theme(self, self._theme, self._color_scheme)
 
     def _build_ui(self) -> None:
-        pal = get_palette(self._theme)
+        pal = get_palette(self._theme, self._color_scheme)
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 18, 20, 18)
         root.setSpacing(12)
@@ -158,7 +160,7 @@ class ModelManagerDialog(QDialog):
         return card
 
     def _refresh_cards(self) -> None:
-        pal = get_palette(self._theme)
+        pal = get_palette(self._theme, self._color_scheme)
         any_installed = False
         busy = self._worker is not None
         for spec in MODEL_CATALOG:
@@ -296,7 +298,7 @@ class ModelManagerDialog(QDialog):
     def _on_item_done(self, model_id: str) -> None:
         if model_id not in self.downloaded_ids:
             self.downloaded_ids.append(model_id)
-        pal = get_palette(self._theme)
+        pal = get_palette(self._theme, self._color_scheme)
         badge = self._status_badges.get(model_id)
         if badge is not None:
             badge.setText("✓ Установлена")

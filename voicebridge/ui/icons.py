@@ -151,6 +151,18 @@ def _render_icon_pixmap(name: str, color: str, size: int, scale: int = 2) -> QPi
         p.drawRoundedRect(QRectF(3.0, 4.0, 18.0, 16.0), 2.5, 2.5)
         p.drawLine(QPointF(9.0, 4.0), QPointF(9.0, 20.0))
 
+    elif name == "dot":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(color))
+        p.drawEllipse(QPointF(12.0, 12.0), 4.2, 4.2)
+
+    elif name == "wave":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(color))
+        bars = ((4.0, 9.0, 2.4, 6.0), (8.2, 6.0, 2.4, 12.0), (12.4, 3.5, 2.4, 17.0), (16.6, 7.0, 2.4, 10.0), (20.8, 9.5, 2.4, 5.0))
+        for bx, by, bw, bh in bars:
+            p.drawRoundedRect(QRectF(bx - 1.2, by, bw, bh), 1.2, 1.2)
+
     p.end()
     return pix
 

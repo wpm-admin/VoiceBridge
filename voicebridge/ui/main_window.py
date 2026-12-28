@@ -57,7 +57,12 @@ from ..storage import HistoryEntry
 from ..text_cleanup import clean_fillers
 from ..text_processor import detect_model_kind
 from .icons import make_icon
-from .theme import apply_windows_titlebar_theme, get_palette
+from .theme import (
+    COLOR_SCHEMES,
+    apply_windows_titlebar_theme,
+    get_palette,
+    normalize_color_scheme,
+)
 
 
 def _format_hotkey_label(combo: str) -> str:
@@ -99,6 +104,7 @@ class MainWindow(QMainWindow):
     preset_selected = Signal(str)
     mode_changed = Signal(object)  # ModeConfig
     theme_changed = Signal(str)  # "dark" | "light"
+    color_scheme_changed = Signal(str)  # "aurora" | "soundstage" | "nordic"
     nav_layout_changed = Signal(str)  # "auto" | "top" | "left" | "right"
     compute_mode_changed = Signal(str)  # "cpu" | "vulkan"
     settings_saved = Signal(object)  # AppSettings
@@ -147,6 +153,7 @@ class MainWindow(QMainWindow):
         self._editing_preset_idx: int = -1
         self._asr_supports_forced_lang: bool = False
         self._theme: str = (settings.theme or "dark").strip().lower()
+        self._color_scheme: str = normalize_color_scheme(getattr(settings, "color_scheme", "aurora"))
         self._nav_layout: str = self._normalize_nav_layout(getattr(settings, "nav_layout", "auto"))
         self._effective_nav_side: str = "top"
         self._last_server_status: ServerStatus | None = None
@@ -205,7 +212,7 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        apply_windows_titlebar_theme(self, self._theme)
+        apply_windows_titlebar_theme(self, self._theme, self._color_scheme)
         self._apply_nav_layout_for_width()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
@@ -450,13 +457,13 @@ class MainWindow(QMainWindow):
         self._refresh_nav_icons()
 
     def _refresh_nav_icons(self) -> None:
-        pal = get_palette(self._theme)
+        pal = get_palette(self._theme, self._color_scheme)
         for btn, (_label, icon_name) in zip(self.nav_buttons, self._NAV_ITEMS):
-            color = pal.accent if btn.isChecked() else pal.text_secondary
+            color = pal.accent_icon if btn.isChecked() else pal.text_secondary
             btn.setIcon(make_icon(icon_name, color, 15))
         if hasattr(self, "side_nav_buttons"):
             for btn, (_label, icon_name) in zip(self.side_nav_buttons, self._NAV_ITEMS):
-                color = pal.accent if btn.isChecked() else pal.text_secondary
+                color = pal.accent_icon if btn.isChecked() else pal.text_secondary
                 btn.setIcon(make_icon(icon_name, color, 15))
 
     # ---------- Page 0: Dictation (Command Bar + Clean Transcript Canvas + Wide Recent Rail) ----------
@@ -470,14 +477,14 @@ class MainWindow(QMainWindow):
 
         # Main workspace container (centered with comfortable reading width on ultrawide monitors)
         ws_host = QWidget()
-        ws_host.setObjectName("PageBody")
+        ws_host.setObjectName("StatusWorkspace")
         self._status_ws_host = ws_host
         ws_outer = QHBoxLayout(ws_host)
         ws_outer.setContentsMargins(24, 20, 24, 18)
         ws_outer.setSpacing(0)
 
         ws = QWidget()
-        ws.setObjectName("PageBody")
+        ws.setObjectName("StatusInner")
         ws.setMaximumWidth(900)
         ws.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         lay = QVBoxLayout(ws)
@@ -505,7 +512,8 @@ class MainWindow(QMainWindow):
         self.mode_translate_chk = QPushButton("Перевод")
         self.mode_translate_chk.setObjectName("TogglePill")
         self.mode_translate_chk.setCheckable(True)
-        self.mode_translate_chk.setMinimumWidth(86)
+        self.mode_translate_chk.setIconSize(QSize(10, 10))
+        self.mode_translate_chk.setMinimumWidth(98)
         self.mode_translate_chk.setCursor(Qt.CursorShape.PointingHandCursor)
         self.mode_translate_chk.setToolTip("Включить локальный офлайн-перевод")
         self.mode_translate_chk.toggled.connect(self._on_mode_control_changed)
@@ -521,7 +529,8 @@ class MainWindow(QMainWindow):
         self.mode_cleanup_chk = QPushButton("Очистка")
         self.mode_cleanup_chk.setObjectName("TogglePill")
         self.mode_cleanup_chk.setCheckable(True)
-        self.mode_cleanup_chk.setMinimumWidth(86)
+        self.mode_cleanup_chk.setIconSize(QSize(10, 10))
+        self.mode_cleanup_chk.setMinimumWidth(98)
         self.mode_cleanup_chk.setCursor(Qt.CursorShape.PointingHandCursor)
         self.mode_cleanup_chk.setToolTip("Мгновенно убирать слова-паразиты и повторы (0 мс)")
         self.mode_cleanup_chk.toggled.connect(self._on_mode_control_changed)
@@ -543,10 +552,14 @@ class MainWindow(QMainWindow):
         row.addWidget(self.btn_record)
         lay.addWidget(cmd_bar)
 
-        # 2. Canvas Header: clean status pill + Original toggle + Copy button
+        # 2. Canvas Header: signature acoustic wave + quiet status + Original toggle + Copy button
         meta_bar = QHBoxLayout()
         meta_bar.setContentsMargins(2, 4, 2, 0)
         meta_bar.setSpacing(8)
+
+        self._wave_lbl = QLabel()
+        self._wave_lbl.setFixedSize(16, 16)
+        self._wave_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.asr_state_lbl = QLabel("Готово к диктовке")
         self.asr_state_lbl.setObjectName("SecondaryText")
@@ -569,6 +582,7 @@ class MainWindow(QMainWindow):
         self.btn_copy_last.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_copy_last.clicked.connect(self._copy_last_result)
 
+        meta_bar.addWidget(self._wave_lbl)
         meta_bar.addWidget(self.asr_state_lbl)
         meta_bar.addWidget(self.mode_hint_lbl, 1)
         meta_bar.addWidget(self.btn_show_raw)
@@ -578,7 +592,13 @@ class MainWindow(QMainWindow):
         # 3. Clean Transcript Document Canvas (single document by default; 2-col split when translating)
         self._doc_card = QFrame()
         self._doc_card.setObjectName("DocCard")
-        self._doc_layout = QBoxLayout(QBoxLayout.Direction.TopToBottom, self._doc_card)
+        doc_card_outer = QVBoxLayout(self._doc_card)
+        doc_card_outer.setContentsMargins(0, 0, 0, 0)
+        doc_card_outer.setSpacing(0)
+
+        doc_panes = QWidget()
+        doc_panes.setStyleSheet("background: transparent;")
+        self._doc_layout = QBoxLayout(QBoxLayout.Direction.TopToBottom, doc_panes)
         self._doc_layout.setContentsMargins(0, 0, 0, 0)
         self._doc_layout.setSpacing(0)
 
@@ -586,7 +606,7 @@ class MainWindow(QMainWindow):
         self._final_pane = QFrame()
         self._final_pane.setObjectName("DocSplitLeft")
         f_lay = QVBoxLayout(self._final_pane)
-        f_lay.setContentsMargins(20, 18, 20, 18)
+        f_lay.setContentsMargins(20, 18, 20, 16)
         f_lay.setSpacing(8)
         self._final_pane_lbl = QLabel("Перевод")
         self._final_pane_lbl.setObjectName("SubLabel")
@@ -605,7 +625,7 @@ class MainWindow(QMainWindow):
         self._raw_pane = QFrame()
         self._raw_pane.setObjectName("RawDrawer")
         r_lay = QVBoxLayout(self._raw_pane)
-        r_lay.setContentsMargins(20, 14, 20, 16)
+        r_lay.setContentsMargins(20, 14, 20, 14)
         r_lay.setSpacing(6)
         self._raw_pane_lbl = QLabel("Исходная расшифровка")
         self._raw_pane_lbl.setObjectName("SubLabel")
@@ -620,6 +640,22 @@ class MainWindow(QMainWindow):
         self._doc_layout.addWidget(self._final_pane, 1)
         self._doc_layout.addWidget(self._raw_pane, 0)
         self._raw_pane.setVisible(False)
+        doc_card_outer.addWidget(doc_panes, 1)
+
+        # Quiet Document Footer (word count + mode summary)
+        doc_footer = QFrame()
+        doc_footer.setObjectName("DocFooter")
+        df_lay = QHBoxLayout(doc_footer)
+        df_lay.setContentsMargins(20, 8, 20, 9)
+        df_lay.setSpacing(10)
+        self._doc_footer_left = QLabel("Ожидание диктовки")
+        self._doc_footer_left.setObjectName("MutedText")
+        self._doc_footer_right = QLabel("")
+        self._doc_footer_right.setObjectName("MutedText")
+        df_lay.addWidget(self._doc_footer_left)
+        df_lay.addStretch(1)
+        df_lay.addWidget(self._doc_footer_right)
+        doc_card_outer.addWidget(doc_footer)
 
         lay.addWidget(self._doc_card, 1)
 
@@ -1305,8 +1341,12 @@ class MainWindow(QMainWindow):
         uf.setContentsMargins(18, 14, 18, 14)
         uf.setSpacing(10)
         self.st_theme = QComboBox()
-        self.st_theme.addItem("Тёмная (Obsidian + Amber)", "dark")
-        self.st_theme.addItem("Светлая (Warm Paper + Tangerine)", "light")
+        self.st_theme.addItem("Тёмная", "dark")
+        self.st_theme.addItem("Светлая", "light")
+        self.st_color_scheme = QComboBox()
+        for sc_id, sc_lbl in COLOR_SCHEMES:
+            self.st_color_scheme.addItem(sc_lbl, sc_id)
+        self.st_color_scheme.currentIndexChanged.connect(self._on_color_scheme_combo_changed)
         self.st_nav_layout = QComboBox()
         self.st_nav_layout.addItem("Авто (сверху на малых, слева на больших)", "auto")
         self.st_nav_layout.addItem("Сверху (одна строка)", "top")
@@ -1351,6 +1391,7 @@ class MainWindow(QMainWindow):
         self.st_show_overlay = QCheckBox("Показывать плавающий HUD-оверлей")
         self.st_start_min = QCheckBox("Запускать свёрнутым в трей")
         uf.addRow("Тема интерфейса:", self.st_theme)
+        uf.addRow("Цветовая схема:", self.st_color_scheme)
         uf.addRow("Расположение меню:", self.st_nav_layout)
         uf.addRow("Глобальный хоткей:", hotkey_row)
         uf.addRow("Микрофон:", mic_row)
@@ -1556,6 +1597,7 @@ class MainWindow(QMainWindow):
             self.st_asr_device,
             self.st_gigaam_model,
             self.st_theme,
+            self.st_color_scheme,
             self.st_nav_layout,
             self.st_cleanup_level,
             self.st_mic,
@@ -1567,8 +1609,15 @@ class MainWindow(QMainWindow):
         return scroll
 
     # ---------- Theme & Icon Sync ----------
+    def _refresh_toggle_icons(self) -> None:
+        pal = get_palette(self._theme, self._color_scheme)
+        tr_c = pal.accent_icon if self.mode_translate_chk.isChecked() else pal.text_muted
+        cl_c = pal.accent_icon if self.mode_cleanup_chk.isChecked() else pal.text_muted
+        self.mode_translate_chk.setIcon(make_icon("dot", tr_c, 10))
+        self.mode_cleanup_chk.setIcon(make_icon("dot", cl_c, 10))
+
     def _refresh_action_icons(self) -> None:
-        pal = get_palette(self._theme)
+        pal = get_palette(self._theme, self._color_scheme)
         theme_icon = make_icon("sun" if self._theme == "dark" else "moon", pal.text_secondary, 15)
         layout_icon = make_icon("layout", pal.text_secondary, 15)
         self.btn_theme_toggle.setIcon(theme_icon)
@@ -1579,11 +1628,14 @@ class MainWindow(QMainWindow):
         if hasattr(self, "btn_nav_layout_side"):
             self.btn_nav_layout_side.setIcon(layout_icon)
         self._arrow_lbl.setPixmap(make_icon("arrow_right", pal.text_muted, 13).pixmap(13, 13))
+        wave_color = pal.rec_bg if self._dictation_state == "recording" else pal.accent_icon
+        self._wave_lbl.setPixmap(make_icon("wave", wave_color, 14).pixmap(14, 14))
         self.btn_show_raw.setIcon(make_icon("eye", pal.text_secondary, 14))
         self.btn_copy_last.setIcon(make_icon("copy", pal.text_secondary, 14))
         rec_icon = "stop" if self._dictation_state == "recording" else "mic"
         rec_color = "#FFFFFF" if self._dictation_state == "recording" else pal.accent_text
         self.btn_record.setIcon(make_icon(rec_icon, rec_color, 14))
+        self._refresh_toggle_icons()
 
     def _update_record_button_text(self) -> None:
         hk = _format_hotkey_label(self._settings.hotkey)
@@ -1596,26 +1648,40 @@ class MainWindow(QMainWindow):
         else:
             self.btn_record.setText(f"Записать · {hk}")
 
-    def apply_theme(self, theme: str = "dark") -> None:
+    def apply_theme(self, theme: str = "dark", scheme: str | None = None) -> None:
         self._theme = "light" if (theme or "").strip().lower() == "light" else "dark"
-        pal = get_palette(self._theme)
-        apply_windows_titlebar_theme(self, self._theme)
+        if scheme is not None:
+            self._color_scheme = normalize_color_scheme(scheme)
+        pal = get_palette(self._theme, self._color_scheme)
+        apply_windows_titlebar_theme(self, self._theme, self._color_scheme)
         self.btn_theme_toggle.setToolTip(
             "Переключить на светлую тему" if self._theme == "dark" else "Переключить на тёмную тему"
         )
         self._refresh_nav_icons()
         self._refresh_action_icons()
-        self.dict_test_out.setStyleSheet(f"color: {pal.accent}; padding-top: 2px;")
+        self.dict_test_out.setStyleSheet(f"color: {pal.accent_icon}; padding-top: 2px;")
         self._refresh_asr_settings_ui()
         ti = self.st_theme.findData(self._theme)
         if ti >= 0 and self.st_theme.currentIndex() != ti:
             self.st_theme.blockSignals(True)
             self.st_theme.setCurrentIndex(ti)
             self.st_theme.blockSignals(False)
+        if hasattr(self, "st_color_scheme"):
+            si = self.st_color_scheme.findData(self._color_scheme)
+            if si >= 0 and self.st_color_scheme.currentIndex() != si:
+                self.st_color_scheme.blockSignals(True)
+                self.st_color_scheme.setCurrentIndex(si)
+                self.st_color_scheme.blockSignals(False)
         if self._last_server_status is not None:
             self.update_server_status(self._last_server_status)
         self.set_dictation_state(self._dictation_state, self._last_dictation_msg)
         self._apply_mic_label_color()
+
+    def _on_color_scheme_combo_changed(self, *_args) -> None:
+        sc = normalize_color_scheme(str(self.st_color_scheme.currentData() or "aurora"))
+        if sc != self._color_scheme:
+            self._color_scheme = sc
+            self.color_scheme_changed.emit(sc)
 
     def _on_theme_toggle_clicked(self) -> None:
         next_theme = "light" if self._theme == "dark" else "dark"
@@ -1635,7 +1701,7 @@ class MainWindow(QMainWindow):
         self.btn_compute_toggle.blockSignals(False)
 
     def _apply_mic_label_color(self) -> None:
-        pal = get_palette(self._theme)
+        pal = get_palette(self._theme, self._color_scheme)
         if self._last_mic_color_role == "error":
             color = pal.err_fg
         elif self._last_mic_color_role == "warn":
@@ -1646,7 +1712,7 @@ class MainWindow(QMainWindow):
 
     def update_server_status(self, st: ServerStatus) -> None:
         self._last_server_status = st
-        pal = get_palette(self._theme)
+        pal = get_palette(self._theme, self._color_scheme)
         if st.state == "ready_external":
             badge, sym, color = "внешний", "◇", pal.external_fg
             hint = "Подключён к внешнему серверу на этом ПК (при выходе не закрываем)."
@@ -1683,7 +1749,7 @@ class MainWindow(QMainWindow):
     def set_dictation_state(self, state: str, message: str = "") -> None:
         self._dictation_state = state
         self._last_dictation_msg = message
-        pal = get_palette(self._theme)
+        pal = get_palette(self._theme, self._color_scheme)
         is_rec = state == "recording"
 
         self.btn_record.setProperty("recording", "true" if is_rec else "false")
@@ -1698,31 +1764,41 @@ class MainWindow(QMainWindow):
         self._refresh_action_icons()
 
         if is_rec:
-            self.asr_state_lbl.setText(message or "● Идёт запись с микрофона…")
-            self.asr_state_lbl.setStyleSheet(f"color: {pal.rec_bg}; font-size: 12px; font-weight: 600;")
+            self.asr_state_lbl.setText(message or "Идёт запись с микрофона…")
+            self.asr_state_lbl.setStyleSheet(f"color: {pal.rec_bg}; font-size: 12px; font-weight: 600; background: transparent;")
         elif state == "transcribing":
             self.asr_state_lbl.setText(message or "Распознаю речь…")
-            self.asr_state_lbl.setStyleSheet(f"color: {pal.accent_soft_fg}; font-size: 12px; font-weight: 500;")
+            self.asr_state_lbl.setStyleSheet(f"color: {pal.accent_icon}; font-size: 12px; font-weight: 500; background: transparent;")
         elif state == "translating":
             self.asr_state_lbl.setText(message or "Перевожу текст…")
-            self.asr_state_lbl.setStyleSheet(f"color: {pal.warn_fg}; font-size: 12px; font-weight: 500;")
+            self.asr_state_lbl.setStyleSheet(f"color: {pal.warn_fg}; font-size: 12px; font-weight: 500; background: transparent;")
         elif state == "error":
             self.asr_state_lbl.setText(message or "Ошибка")
-            self.asr_state_lbl.setStyleSheet(f"color: {pal.err_fg}; font-size: 12px; font-weight: 500;")
+            self.asr_state_lbl.setStyleSheet(f"color: {pal.err_fg}; font-size: 12px; font-weight: 500; background: transparent;")
         else:
             txt = message or "Готово к диктовке"
             self.asr_state_lbl.setText(txt)
-            if txt.startswith("Готово за"):
-                self.asr_state_lbl.setStyleSheet(
-                    f"color: {pal.ok_fg}; background: {pal.ok_soft}; border-radius: 9px; "
-                    "padding: 2px 9px; font-size: 11.5px; font-weight: 600;"
-                )
-            else:
-                self.asr_state_lbl.setStyleSheet(f"color: {pal.text_secondary}; font-size: 12px;")
+            # Quiet, refined metadata text (no loud green box)
+            fg = pal.text if txt.startswith("Готово за") else pal.text_secondary
+            weight = 500 if txt.startswith("Готово за") else 400
+            self.asr_state_lbl.setStyleSheet(f"color: {fg}; font-size: 12px; font-weight: {weight}; background: transparent;")
+
+    def _update_doc_footer(self, text: str, preset_name: str = "") -> None:
+        if not hasattr(self, "_doc_footer_left"):
+            return
+        words = len((text or "").split())
+        chars = len((text or "").strip())
+        if words == 0:
+            self._doc_footer_left.setText("Ожидание диктовки")
+            self._doc_footer_right.setText("")
+            return
+        self._doc_footer_left.setText(f"Слов: {words} · Символов: {chars}")
+        self._doc_footer_right.setText(preset_name)
 
     def set_last_result(self, entry: HistoryEntry) -> None:
         self.last_raw_edit.setPlainText(entry.raw_text)
         self.last_final_edit.setPlainText(entry.final_text)
+        self._update_doc_footer(entry.final_text or entry.raw_text, entry.preset_name)
         had_tr = bool(
             entry.target_lang
             and entry.target_lang != "same"
@@ -1779,6 +1855,7 @@ class MainWindow(QMainWindow):
         self.mode_translate_chk.blockSignals(False)
         self.mode_tgt_combo.blockSignals(False)
         self.mode_cleanup_chk.blockSignals(False)
+        self._refresh_toggle_icons()
         self._apply_doc_layout_mode(bool(mode.translate_enabled) or self._last_entry_had_translation)
         self._refresh_mode_hint()
 
@@ -1867,15 +1944,16 @@ class MainWindow(QMainWindow):
             lines.append("Авто: RU/EN → GigaAM · UK/EU → Parakeet · BE/JA/ZH → Whisper")
         lines.append(f"На диске: {badges}")
         self.st_asr_route_hint.setText("\n".join(lines))
-        pal = get_palette(self._theme)
+        pal = get_palette(self._theme, self._color_scheme)
         self.st_asr_route_hint.setStyleSheet(
-            f"color: {pal.accent_soft_fg}; background: {pal.badge_bg}; "
+            f"color: {pal.accent_icon}; background: {pal.badge_bg}; "
             f"border: 1px solid {pal.border}; border-radius: 8px; padding: 7px 10px; font-size: 12px;"
         )
 
     def _on_mode_control_changed(self, *_args) -> None:
         tr = self.mode_translate_chk.isChecked()
         self.mode_tgt_combo.setEnabled(tr)
+        self._refresh_toggle_icons()
         self._apply_doc_layout_mode(tr)
         if not tr and (self._last_server_status is None or self._last_server_status.state != "error"):
             self._set_srv_expanded(False)
@@ -1994,7 +2072,7 @@ class MainWindow(QMainWindow):
         )
         self.st_cleanup_custom.setText(getattr(s, "cleanup_custom_words", ""))
         self._update_cleanup_preview()
-        self.apply_theme(s.theme)
+        self.apply_theme(s.theme, getattr(s, "color_scheme", "aurora"))
         self.set_nav_layout(getattr(s, "nav_layout", "auto"))
         self.sync_mode(s.current_mode())
         self.refresh_mic_list(refresh_audio=False, preferred_name=s.mic_device_name, preferred_index=s.mic_device)
@@ -2197,6 +2275,7 @@ class MainWindow(QMainWindow):
             "Очистить историю",
             f"Удалить все записи истории ({len(self._history_entries)})?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
         if ans == QMessageBox.StandardButton.Yes:
             self.history_clear_requested.emit()
@@ -2494,6 +2573,7 @@ class MainWindow(QMainWindow):
             cleanup_level=str(self.st_cleanup_level.currentData() or "standard"),
             cleanup_custom_words=self.st_cleanup_custom.text().strip(),
             theme=str(self.st_theme.currentData() or self._theme),
+            color_scheme=normalize_color_scheme(str(self.st_color_scheme.currentData() or self._color_scheme)),
             nav_layout=str(self.st_nav_layout.currentData() or self._nav_layout),
             sound_feedback=self.st_sound_feedback.isChecked(),
             live_preview=self.st_live_preview.isChecked(),
