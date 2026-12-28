@@ -1,7 +1,16 @@
 from __future__ import annotations
 
+import ctypes
+import sys
 import threading
 from typing import Callable
+
+# Unassigned Win32 virtual-key code used as a harmless menu mask key (same trick as
+# AutoHotkey / PowerToys): tapping it while Win/Alt is held prevents Windows from
+# flashing the Start menu or focusing the active window's menu bar on key-up, without
+# suppressing real Win/Alt events (zero risk of stuck modifier keys).
+VK_MENU_MASK = 0xE8
+_KEYEVENTF_KEYUP = 0x0002
 
 _MOD_ALIASES: dict[str, str] = {
     "alt": "alt",
@@ -63,19 +72,49 @@ def _normalize_global_combo(combo: str) -> str:
     return "+".join(out)
 
 
+def chord_needs_menu_mask(target: frozenset[str]) -> bool:
+    """Return True when releasing keys in `target` could flash Start menu or Alt menu bar."""
+    return "win" in target or "alt" in target
+
+
+def send_menu_mask_key() -> bool:
+    """Tap the unassigned Win32 VK 0xE8 key so Win/Alt key-up won't open Start/menu bar."""
+    if sys.platform != "win32":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        user32.keybd_event(VK_MENU_MASK, 0, 0, 0)
+        user32.keybd_event(VK_MENU_MASK, 0, _KEYEVENTF_KEYUP, 0)
+        return True
+    except Exception:
+        return False
+
+
 class GlobalHotkeyManager:
     """Manages a global toggle hotkey.
 
     Supports both modifier-only chords like '<alt>+<win>' (edge-triggered,
-    either press order, safe non-suppressing listener) and standard
-    combinations like '<ctrl>+<alt>+v'.
+    either press order, safe non-suppressing listener with menu mask key) and
+    standard combinations like '<ctrl>+<alt>+v'.
     """
 
-    def __init__(self, on_trigger: Callable[[], None]) -> None:
+    def __init__(
+        self,
+        on_trigger: Callable[[], None],
+        *,
+        mask_key_fn: Callable[[], object] | None = None,
+    ) -> None:
         self._on_trigger = on_trigger
+        self._mask_key_fn = mask_key_fn if mask_key_fn is not None else send_menu_mask_key
         self._lock = threading.Lock()
         self._listener = None
         self._current_combo = ""
+
+    def _safe_mask_key(self) -> None:
+        try:
+            self._mask_key_fn()
+        except Exception:
+            pass
 
     @property
     def current_combo(self) -> str:
@@ -114,6 +153,8 @@ class GlobalHotkeyManager:
             pressed.add(mod)
             if armed and target.issubset(pressed):
                 armed = False
+                if chord_needs_menu_mask(target):
+                    self._safe_mask_key()
                 self._on_trigger()
 
         def on_release(key) -> None:

@@ -93,6 +93,65 @@ class TestHotkeyParser(unittest.TestCase):
         self.assertIsNone(parse_modifier_chord("<ctrl>+<alt>+v"))
         self.assertIsNone(parse_modifier_chord("f9"))
 
+    def test_alt_win_chord_sends_menu_mask_key_once_per_edge(self) -> None:
+        from types import SimpleNamespace
+        from voicebridge.hotkey import GlobalHotkeyManager, chord_needs_menu_mask
+
+        self.assertTrue(chord_needs_menu_mask(frozenset({"alt", "win"})))
+        self.assertFalse(chord_needs_menu_mask(frozenset({"ctrl", "shift"})))
+
+        events: list[str] = []
+        captured: dict[str, object] = {}
+
+        class _FakeKey:
+            alt = "alt"
+            alt_l = "alt_l"
+            alt_r = "alt_r"
+            alt_gr = "alt_gr"
+            cmd = "cmd"
+            cmd_l = "cmd_l"
+            cmd_r = "cmd_r"
+            ctrl = "ctrl"
+            ctrl_l = "ctrl_l"
+            ctrl_r = "ctrl_r"
+            shift = "shift"
+            shift_l = "shift_l"
+            shift_r = "shift_r"
+
+        def _fake_listener(on_press, on_release):
+            captured["on_press"] = on_press
+            captured["on_release"] = on_release
+            return SimpleNamespace(start=lambda: None, stop=lambda: None)
+
+        fake_kb = SimpleNamespace(Key=_FakeKey, Listener=_fake_listener)
+        mgr = GlobalHotkeyManager(
+            on_trigger=lambda: events.append("trigger"),
+            mask_key_fn=lambda: events.append("mask"),
+        )
+        mgr._create_chord_listener(frozenset({"alt", "win"}), fake_kb)
+
+        on_press = captured["on_press"]
+        on_release = captured["on_release"]
+        on_press(_FakeKey.alt_l)
+        on_press(_FakeKey.cmd_l)
+        # Key repeat while held must not re-fire
+        on_press(_FakeKey.cmd_l)
+        # Non-modifier key (e.g. mask key 0xE8) must be ignored
+        on_press("other_vk")
+        self.assertEqual(events, ["mask", "trigger"])
+
+        # Release and press again -> re-armed
+        on_release(_FakeKey.cmd_l)
+        on_press(_FakeKey.cmd_l)
+        self.assertEqual(events, ["mask", "trigger", "mask", "trigger"])
+
+        # Ctrl+Shift chord must NOT send menu mask key
+        events.clear()
+        mgr._create_chord_listener(frozenset({"ctrl", "shift"}), fake_kb)
+        captured["on_press"](_FakeKey.ctrl_l)
+        captured["on_press"](_FakeKey.shift_l)
+        self.assertEqual(events, ["trigger"])
+
 
 class TestMicResolution(unittest.TestCase):
     def test_matches_by_name_after_index_shift(self) -> None:
