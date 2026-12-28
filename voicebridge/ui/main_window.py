@@ -88,6 +88,7 @@ class MainWindow(QMainWindow):
     mic_test_toggled = Signal(str)  # preferred mic name (empty = system default)
     mic_refresh_requested = Signal()
     hotkey_capture_toggled = Signal(bool)  # True while recording a new hotkey
+    model_manager_requested = Signal()
     minimized_to_tray = Signal()
     _hk_capture_preview = Signal(str)
     _hk_capture_done = Signal(str)
@@ -809,6 +810,15 @@ class MainWindow(QMainWindow):
         self.st_asr_route_hint = QLabel()
         self.st_asr_route_hint.setWordWrap(True)
         self.st_asr_route_hint.setObjectName("Muted")
+        asr_actions_row = QHBoxLayout()
+        self.btn_manage_models = QPushButton("Управление моделями…")
+        self.btn_manage_models.clicked.connect(self.model_manager_requested.emit)
+        self.btn_toggle_asr_paths = QPushButton("Пути к моделям ⌄")
+        self.btn_toggle_asr_paths.setCheckable(True)
+        self.btn_toggle_asr_paths.toggled.connect(self._on_toggle_asr_paths)
+        asr_actions_row.addWidget(self.btn_manage_models)
+        asr_actions_row.addWidget(self.btn_toggle_asr_paths)
+        asr_actions_row.addStretch(1)
         self.st_asr_device = QComboBox()
         self.st_asr_device.addItem("CPU (0 VRAM, рекомендуется)", "cpu")
         self.st_asr_device.addItem("Vulkan (GPU для whisper.cpp)", "vulkan")
@@ -826,6 +836,7 @@ class MainWindow(QMainWindow):
         af.addRow("Движок ASR:", self.st_asr_provider)
         af.addRow("В «Auto» предпочитать:", self.st_asr_auto_default)
         af.addRow("Активная модель:", self.st_asr_route_hint)
+        af.addRow("", asr_actions_row)
         af.addRow("Устройство ASR:", self.st_asr_device)
         af.addRow("GigaAM модель:", self.st_gigaam_model)
         af.addRow("GigaAM папка:", self.st_gigaam_dir)
@@ -1139,6 +1150,10 @@ class MainWindow(QMainWindow):
             whisper_model_path=self.st_whisper_model.text().strip(),
         )
 
+    def _on_toggle_asr_paths(self, expanded: bool) -> None:
+        self.btn_toggle_asr_paths.setText("Скрыть пути ⌃" if expanded else "Пути к моделям ⌄")
+        self._refresh_asr_settings_ui()
+
     def _refresh_asr_settings_ui(self, *_args) -> None:
         if not hasattr(self, "_asr_form"):
             return
@@ -1148,15 +1163,16 @@ class MainWindow(QMainWindow):
         src = str(self.mode_src_combo.currentData() or self._settings.source_lang or "auto")
         src_lbl = "Auto" if src == "auto" else src.upper()
         active_route = describe_asr_route(draft, src)
+        show_paths = self.btn_toggle_asr_paths.isChecked()
 
         self._asr_form.setRowVisible(self.st_asr_auto_default, provider == "auto")
         self._asr_form.setRowVisible(self.st_asr_device, provider in ("whisper_cpp", "parakeet"))
-        self._asr_form.setRowVisible(self.st_gigaam_model, provider in ("auto", "gigaam"))
-        self._asr_form.setRowVisible(self.st_gigaam_dir, provider in ("auto", "gigaam"))
-        self._asr_form.setRowVisible(self.st_sherpa_parakeet, provider in ("auto", "sherpa_onnx"))
-        self._asr_form.setRowVisible(self.st_sherpa_whisper, provider in ("auto", "sherpa_onnx"))
+        self._asr_form.setRowVisible(self.st_gigaam_model, show_paths and provider in ("auto", "gigaam"))
+        self._asr_form.setRowVisible(self.st_gigaam_dir, show_paths and provider in ("auto", "gigaam"))
+        self._asr_form.setRowVisible(self.st_sherpa_parakeet, show_paths and provider in ("auto", "sherpa_onnx"))
+        self._asr_form.setRowVisible(self.st_sherpa_whisper, show_paths and provider in ("auto", "sherpa_onnx"))
         self._asr_form.setRowVisible(self.st_parakeet_model, provider == "parakeet")
-        show_wcpp = provider == "whisper_cpp" or (provider == "auto" and statuses["whisper_cpp"])
+        show_wcpp = provider == "whisper_cpp" or (show_paths and provider == "auto" and statuses["whisper_cpp"])
         self._asr_form.setRowVisible(self.st_whisper_cli, show_wcpp)
         self._asr_form.setRowVisible(self.st_whisper_model, show_wcpp)
 

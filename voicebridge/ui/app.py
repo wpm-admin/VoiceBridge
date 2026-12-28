@@ -16,6 +16,7 @@ from ..audio import AudioRecorder, CrashTracker, LogDedup, MicLevelTester, is_no
 from ..clipboard import copy_and_optionally_paste
 from ..config import (
     DATA_DIR,
+    MODELS_DIR,
     TMP_DIR,
     AppSettings,
     DictionaryRule,
@@ -32,12 +33,14 @@ from ..hotkey import GlobalHotkeyManager
 from ..live_preview import LivePreviewWorker, is_preview_fresh_enough
 from ..llm_server import LLMServerManager, ServerStatus
 from ..logging_utils import append_error_trace
+from ..model_downloader import apply_downloaded_models_to_settings, has_any_asr_model
 from ..pipeline import DictationPipeline
 from ..sound_fx import play_start_sound, play_stop_sound
 from ..storage import HistoryEntry, HistoryStore
 from ..stream_pipeline import ChunkedStreamSession
 from ..subtitles import process_media_file
 from .main_window import MainWindow
+from .model_wizard import ModelManagerDialog
 from .overlay import FloatingOverlay
 from .single_instance import SingleInstanceGuard
 from .theme import build_qss
@@ -151,8 +154,11 @@ class VoiceBridgeController:
 
         self._apply_hotkey()
         self._startup_check_server()
-        # Pre-warm fast ASR model quietly in background ~1s after launch so the 1st phrase is instant
-        QTimer.singleShot(1000, self._warmup_asr_async)
+        if not has_any_asr_model(self.settings):
+            QTimer.singleShot(450, lambda: self.open_model_manager(first_run=True))
+        else:
+            # Pre-warm fast ASR model quietly in background ~1s after launch so the 1st phrase is instant
+            QTimer.singleShot(1000, self._warmup_asr_async)
 
     def _build_tray_menu(self) -> None:
         menu = QMenu()
@@ -201,12 +207,35 @@ class VoiceBridgeController:
         self.window.copy_text_requested.connect(self._copy_text)
         self.window.mic_test_toggled.connect(self.toggle_mic_test)
         self.window.hotkey_capture_toggled.connect(self._on_hotkey_capture_toggled)
+        self.window.model_manager_requested.connect(lambda: self.open_model_manager(first_run=False))
 
     def _on_hotkey_capture_toggled(self, capturing: bool) -> None:
         if capturing:
             self.hotkey.stop()
         else:
             self._apply_hotkey()
+
+    def open_model_manager(self, *, first_run: bool = False) -> None:
+        dlg = ModelManagerDialog(
+            models_dir=MODELS_DIR,
+            theme=self.settings.theme,
+            first_run=first_run,
+            parent=self.window,
+        )
+        dlg.exec()
+        if dlg.downloaded_ids:
+            updated = apply_downloaded_models_to_settings(
+                self.settings,
+                MODELS_DIR,
+                newly_downloaded_ids=set(dlg.downloaded_ids),
+            )
+            self.settings = updated
+            save_settings(updated)
+            self.asr.update_settings(updated)
+            self.llm.update_settings(updated)
+            self.window.set_asr_capabilities(self.asr.supports_forced_language())
+            self.window.sync_settings(updated)
+            self._warmup_asr_async()
 
     def _find_preset(self, pid: str) -> Preset:
         for p in self.presets:
