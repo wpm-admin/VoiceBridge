@@ -787,17 +787,19 @@ class TestThemeQss(unittest.TestCase):
         from voicebridge.ui.theme import get_palette
 
         QApplication.instance() or QApplication([])
-        win = MainWindow(AppSettings(theme="dark", color_scheme="aurora"), default_presets(), [])
+        win = MainWindow(AppSettings(theme="dark", color_scheme="orange"), default_presets(), [])
         try:
             win.set_dictation_state("idle", "Готово за 1.2 с (вставлено).")
-            self.assertIn(get_palette("dark", "aurora").text, win.asr_state_lbl.styleSheet())
+            self.assertIn(get_palette("dark", "orange").text, win.asr_state_lbl.styleSheet())
             win.apply_theme("light", "nordic")
             self.assertIn(get_palette("light", "nordic").text, win.asr_state_lbl.styleSheet())
 
             win.sync_mode(ModeConfig(source_lang="ru", translate_enabled=True, target_lang="en"))
             self.assertTrue(win._doc_split_mode)
+            self.assertTrue(win.mode_translate_chk.isChecked())
             win.sync_mode(ModeConfig(source_lang="ru", translate_enabled=False, target_lang="en"))
             self.assertFalse(win._doc_split_mode)
+            self.assertFalse(win.mode_translate_chk.isChecked())
         finally:
             win.allow_real_close()
             win.close()

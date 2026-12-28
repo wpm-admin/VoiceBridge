@@ -43,7 +43,7 @@ from .main_window import MainWindow
 from .model_wizard import ModelManagerDialog
 from .overlay import FloatingOverlay
 from .single_instance import SingleInstanceGuard
-from .theme import build_qss, normalize_color_scheme
+from .theme import build_qss, load_bundled_fonts, normalize_color_scheme
 
 
 def _set_windows_app_id() -> None:
@@ -99,6 +99,7 @@ class VoiceBridgeController:
     def __init__(self, app: QApplication) -> None:
         self.app = app
         self.app.setQuitOnLastWindowClosed(False)
+        load_bundled_fonts()
 
         self.settings = load_settings()
         self.app.setStyleSheet(build_qss(self.settings.theme, self.settings.color_scheme))

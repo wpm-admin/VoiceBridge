@@ -41,7 +41,7 @@ class ModelManagerDialog(QDialog):
         *,
         models_dir: Path = MODELS_DIR,
         theme: str = "dark",
-        color_scheme: str = "aurora",
+        color_scheme: str = "orange",
         first_run: bool = False,
         on_before_delete: Callable[[ModelSpec], None] | None = None,
         parent=None,

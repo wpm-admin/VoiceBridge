@@ -61,8 +61,10 @@ from .theme import (
     COLOR_SCHEMES,
     apply_windows_titlebar_theme,
     get_palette,
+    load_bundled_fonts,
     normalize_color_scheme,
 )
+from .widgets import ToggleSwitch
 
 
 def _format_hotkey_label(combo: str) -> str:
@@ -140,6 +142,7 @@ class MainWindow(QMainWindow):
         rules: list[DictionaryRule],
     ) -> None:
         super().__init__()
+        load_bundled_fonts()
         self.setWindowTitle(f"{APP_NAME} v{__version__}")
         self.resize(1120, 680)
         self.setMinimumSize(940, 560)
@@ -153,7 +156,7 @@ class MainWindow(QMainWindow):
         self._editing_preset_idx: int = -1
         self._asr_supports_forced_lang: bool = False
         self._theme: str = (settings.theme or "dark").strip().lower()
-        self._color_scheme: str = normalize_color_scheme(getattr(settings, "color_scheme", "aurora"))
+        self._color_scheme: str = normalize_color_scheme(getattr(settings, "color_scheme", "orange"))
         self._nav_layout: str = self._normalize_nav_layout(getattr(settings, "nav_layout", "auto"))
         self._effective_nav_side: str = "top"
         self._last_server_status: ServerStatus | None = None
@@ -509,12 +512,7 @@ class MainWindow(QMainWindow):
         self._arrow_lbl.setFixedWidth(16)
         self._arrow_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        self.mode_translate_chk = QPushButton("Перевод")
-        self.mode_translate_chk.setObjectName("TogglePill")
-        self.mode_translate_chk.setCheckable(True)
-        self.mode_translate_chk.setIconSize(QSize(10, 10))
-        self.mode_translate_chk.setMinimumWidth(98)
-        self.mode_translate_chk.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mode_translate_chk = ToggleSwitch("Перевод")
         self.mode_translate_chk.setToolTip("Включить локальный офлайн-перевод")
         self.mode_translate_chk.toggled.connect(self._on_mode_control_changed)
 
@@ -526,12 +524,7 @@ class MainWindow(QMainWindow):
                 self.mode_tgt_combo.addItem(lbl, code)
         self.mode_tgt_combo.currentIndexChanged.connect(self._on_mode_control_changed)
 
-        self.mode_cleanup_chk = QPushButton("Очистка")
-        self.mode_cleanup_chk.setObjectName("TogglePill")
-        self.mode_cleanup_chk.setCheckable(True)
-        self.mode_cleanup_chk.setIconSize(QSize(10, 10))
-        self.mode_cleanup_chk.setMinimumWidth(98)
-        self.mode_cleanup_chk.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mode_cleanup_chk = ToggleSwitch("Очистка")
         self.mode_cleanup_chk.setToolTip("Мгновенно убирать слова-паразиты и повторы (0 мс)")
         self.mode_cleanup_chk.toggled.connect(self._on_mode_control_changed)
 
@@ -1611,10 +1604,8 @@ class MainWindow(QMainWindow):
     # ---------- Theme & Icon Sync ----------
     def _refresh_toggle_icons(self) -> None:
         pal = get_palette(self._theme, self._color_scheme)
-        tr_c = pal.accent_icon if self.mode_translate_chk.isChecked() else pal.text_muted
-        cl_c = pal.accent_icon if self.mode_cleanup_chk.isChecked() else pal.text_muted
-        self.mode_translate_chk.setIcon(make_icon("dot", tr_c, 10))
-        self.mode_cleanup_chk.setIcon(make_icon("dot", cl_c, 10))
+        self.mode_translate_chk.set_palette(pal)
+        self.mode_cleanup_chk.set_palette(pal)
 
     def _refresh_action_icons(self) -> None:
         pal = get_palette(self._theme, self._color_scheme)
@@ -1628,12 +1619,12 @@ class MainWindow(QMainWindow):
         if hasattr(self, "btn_nav_layout_side"):
             self.btn_nav_layout_side.setIcon(layout_icon)
         self._arrow_lbl.setPixmap(make_icon("arrow_right", pal.text_muted, 13).pixmap(13, 13))
-        wave_color = pal.rec_bg if self._dictation_state == "recording" else pal.accent_icon
-        self._wave_lbl.setPixmap(make_icon("wave", wave_color, 14).pixmap(14, 14))
+        self._wave_lbl.setPixmap(make_icon("wave", pal.accent_icon, 14).pixmap(14, 14))
         self.btn_show_raw.setIcon(make_icon("eye", pal.text_secondary, 14))
         self.btn_copy_last.setIcon(make_icon("copy", pal.text_secondary, 14))
-        rec_icon = "stop" if self._dictation_state == "recording" else "mic"
-        rec_color = "#FFFFFF" if self._dictation_state == "recording" else pal.accent_text
+        is_rec = self._dictation_state == "recording"
+        rec_icon = "stop" if is_rec else "mic"
+        rec_color = (pal.accent if pal.name == "dark" else "#FFFFFF") if is_rec else pal.accent_text
         self.btn_record.setIcon(make_icon(rec_icon, rec_color, 14))
         self._refresh_toggle_icons()
 
@@ -1678,7 +1669,7 @@ class MainWindow(QMainWindow):
         self._apply_mic_label_color()
 
     def _on_color_scheme_combo_changed(self, *_args) -> None:
-        sc = normalize_color_scheme(str(self.st_color_scheme.currentData() or "aurora"))
+        sc = normalize_color_scheme(str(self.st_color_scheme.currentData() or "orange"))
         if sc != self._color_scheme:
             self._color_scheme = sc
             self.color_scheme_changed.emit(sc)
@@ -1768,7 +1759,9 @@ class MainWindow(QMainWindow):
                 self._last_entry_had_translation = False
                 self._apply_doc_layout_mode(False)
             self.asr_state_lbl.setText(message or "Идёт запись с микрофона…")
-            self.asr_state_lbl.setStyleSheet(f"color: {pal.rec_bg}; font-size: 12px; font-weight: 600; background: transparent;")
+            self.asr_state_lbl.setStyleSheet(
+                f"color: {pal.text}; font-size: 12px; font-weight: 600; background: transparent;"
+            )
         elif state == "transcribing":
             self.asr_state_lbl.setText(message or "Распознаю речь…")
             self.asr_state_lbl.setStyleSheet(f"color: {pal.accent_icon}; font-size: 12px; font-weight: 500; background: transparent;")
@@ -2079,7 +2072,7 @@ class MainWindow(QMainWindow):
         )
         self.st_cleanup_custom.setText(getattr(s, "cleanup_custom_words", ""))
         self._update_cleanup_preview()
-        self.apply_theme(s.theme, getattr(s, "color_scheme", "aurora"))
+        self.apply_theme(s.theme, getattr(s, "color_scheme", "orange"))
         self.set_nav_layout(getattr(s, "nav_layout", "auto"))
         self.sync_mode(s.current_mode())
         self.refresh_mic_list(refresh_audio=False, preferred_name=s.mic_device_name, preferred_index=s.mic_device)

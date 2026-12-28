@@ -116,7 +116,7 @@ class _LivePreviewBanner(QWidget):
         layout.addWidget(self.label)
         self.apply_theme("dark")
 
-    def apply_theme(self, theme: str = "dark", scheme: str = "aurora") -> None:
+    def apply_theme(self, theme: str = "dark", scheme: str = "orange") -> None:
         self._palette = get_palette(theme, scheme)
         self.label.setStyleSheet(
             f"color: {self._palette.pill_fg}; font-size: 12px; font-weight: 500; background: transparent;"
@@ -214,7 +214,7 @@ class FloatingOverlay(QWidget):
         y = geo.y() + geo.height() - self.height() - 28
         self.move(x, y)
 
-    def apply_theme(self, theme: str = "dark", scheme: str = "aurora") -> None:
+    def apply_theme(self, theme: str = "dark", scheme: str = "orange") -> None:
         pal = get_palette(theme, scheme)
         self._palette = pal
         self._preview_banner.apply_theme(theme, scheme)

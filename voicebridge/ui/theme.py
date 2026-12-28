@@ -6,12 +6,32 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
+_FONTS_LOADED = False
 
 COLOR_SCHEMES: tuple[tuple[str, str], ...] = (
+    ("orange", "VoiceBridge Orange (сланец + бренд-оранжевый)"),
     ("aurora", "Aurora Ink (индиго + жемчуг)"),
-    ("soundstage", "Soundstage Pro (титан + вермилион)"),
     ("nordic", "Nordic Fjord (бархатный сланец + лёд)"),
 )
+
+
+def load_bundled_fonts() -> None:
+    """Register bundled Onest OFL font weights with Qt once per process."""
+    global _FONTS_LOADED
+    if _FONTS_LOADED:
+        return
+    fonts_dir = _ASSETS_DIR / "fonts"
+    if not fonts_dir.is_dir():
+        _FONTS_LOADED = True
+        return
+    try:
+        from PySide6.QtGui import QFontDatabase
+
+        for ttf in sorted(fonts_dir.glob("*.ttf")):
+            QFontDatabase.addApplicationFont(str(ttf))
+        _FONTS_LOADED = True
+    except Exception:
+        pass
 
 
 @dataclass(frozen=True)
@@ -39,6 +59,10 @@ class ThemePalette:
     accent_icon: str
     accent_soft: str
     accent_soft_fg: str
+    switch_off: str
+    stop_bg: str
+    stop_border: str
+    stop_fg: str
     btn_bg: str
     btn_hover: str
     btn_pressed: str
@@ -75,7 +99,128 @@ class ThemePalette:
 
 
 _SCHEME_PALETTES: dict[tuple[str, str], ThemePalette] = {
-    # ---------- 01. Aurora Ink (Default: deep ink indigo + pearl daylight) ----------
+    # ---------- 01. VoiceBridge Orange (Default: Cloudflare/Radix Cool Slate + Vivid Brand Orange, 0% brown) ----------
+    ("orange", "dark"): ThemePalette(
+        name="dark",
+        scheme="orange",
+        canvas="#11151C",
+        canvas_glow="#151B26",
+        topbar="#0C0F14",
+        card="#171C26",
+        surface_2="#1E2532",
+        accent_card="#1A212E",
+        accent_card_border="#354057",
+        input_bg="#121720",
+        border="#252D3D",
+        border_strong="#364259",
+        text="#F2F5FA",
+        text_secondary="#9AA5B8",
+        text_muted="#69758A",
+        accent="#FF7A1A",
+        accent_end="#F9630D",
+        accent_hover="#FF8F3D",
+        accent_pressed="#E05508",
+        accent_text="#FFFFFF",
+        accent_icon="#FF8429",
+        accent_soft="#1E2636",
+        accent_soft_fg="#F2F5FA",
+        switch_off="#2D3648",
+        stop_bg="#242C3B",
+        stop_border="#FF7A1A",
+        stop_fg="#F2F5FA",
+        btn_bg="#1C222F",
+        btn_hover="#242C3D",
+        btn_pressed="#161B26",
+        btn_border="#2B3447",
+        danger_bg="#28161C",
+        danger_hover="#381D26",
+        danger_border="#702B3D",
+        danger_fg="#FDA4AF",
+        rec_bg="#FF7A1A",
+        rec_hover="#FF8F3D",
+        table_bg="#141922",
+        table_alt="#181E29",
+        table_hover="#202837",
+        table_header="#10141C",
+        table_grid="#1F2635",
+        table_sel="#1F283B",
+        scroll_thumb="#2F394D",
+        scroll_hover="#42506B",
+        menu_bg="#161B25",
+        badge_bg="#1C2331",
+        ok_fg="#34D399",
+        ok_soft="#122823",
+        external_fg="#38BDF8",
+        warn_fg="#FBBF24",
+        err_fg="#FB7185",
+        idle_fg="#7A869B",
+        pill_bg=(16, 20, 28, 242),
+        pill_border="#354057",
+        pill_fg="#F2F5FA",
+        pill_muted="#9AA5B8",
+        pill_hover="rgba(255,255,255,0.08)",
+    ),
+    ("orange", "light"): ThemePalette(
+        name="light",
+        scheme="orange",
+        canvas="#F8F9FC",
+        canvas_glow="#F1F4F9",
+        topbar="#F1F3F7",
+        card="#FFFFFF",
+        surface_2="#EEF1F6",
+        accent_card="#FFF7F1",
+        accent_card_border="#F2C6A7",
+        input_bg="#F5F7FA",
+        border="#E2E6EE",
+        border_strong="#CBD2DF",
+        text="#111622",
+        text_secondary="#4E586B",
+        text_muted="#7C879B",
+        accent="#F0610C",
+        accent_end="#DE5006",
+        accent_hover="#FF701D",
+        accent_pressed="#C54404",
+        accent_text="#FFFFFF",
+        accent_icon="#E8580A",
+        accent_soft="#EEF1F7",
+        accent_soft_fg="#111622",
+        switch_off="#CBD2DF",
+        stop_bg="#181E2B",
+        stop_border="#181E2B",
+        stop_fg="#FFFFFF",
+        btn_bg="#F1F3F7",
+        btn_hover="#E6E9F0",
+        btn_pressed="#DCE0E9",
+        btn_border="#D4DAE6",
+        danger_bg="#FEF2F2",
+        danger_hover="#FEE2E2",
+        danger_border="#E5A5A5",
+        danger_fg="#B91C1C",
+        rec_bg="#F0610C",
+        rec_hover="#DE5006",
+        table_bg="#FFFFFF",
+        table_alt="#F6F8FB",
+        table_hover="#EEF1F7",
+        table_header="#F2F4F8",
+        table_grid="#E8ECF3",
+        table_sel="#EAEFF8",
+        scroll_thumb="#CBD2DF",
+        scroll_hover="#AEB7C9",
+        menu_bg="#FFFFFF",
+        badge_bg="#EEF1F6",
+        ok_fg="#15803D",
+        ok_soft="#E7F6EC",
+        external_fg="#0369A1",
+        warn_fg="#B45309",
+        err_fg="#DC2626",
+        idle_fg="#647085",
+        pill_bg=(255, 255, 255, 246),
+        pill_border="#CBD2DF",
+        pill_fg="#111622",
+        pill_muted="#4E586B",
+        pill_hover="rgba(17,22,34,0.06)",
+    ),
+    # ---------- 02. Aurora Ink (Deep ink indigo + pearl daylight) ----------
     ("aurora", "dark"): ThemePalette(
         name="dark",
         scheme="aurora",
@@ -100,6 +245,10 @@ _SCHEME_PALETTES: dict[tuple[str, str], ThemePalette] = {
         accent_icon="#818CF8",
         accent_soft="#1B203B",
         accent_soft_fg="#A5B4FC",
+        switch_off="#2A304A",
+        stop_bg="#1F243B",
+        stop_border="#818CF8",
+        stop_fg="#EFF2FA",
         btn_bg="#191D2E",
         btn_hover="#22273D",
         btn_pressed="#141726",
@@ -108,8 +257,8 @@ _SCHEME_PALETTES: dict[tuple[str, str], ThemePalette] = {
         danger_hover="#361C26",
         danger_border="#6E2B3E",
         danger_fg="#FDA4AF",
-        rec_bg="#E11D48",
-        rec_hover="#F43F5E",
+        rec_bg="#6366F1",
+        rec_hover="#7578F5",
         table_bg="#121521",
         table_alt="#161A29",
         table_hover="#1D2235",
@@ -156,6 +305,10 @@ _SCHEME_PALETTES: dict[tuple[str, str], ThemePalette] = {
         accent_icon="#4F46E5",
         accent_soft="#EAEBFD",
         accent_soft_fg="#3730A3",
+        switch_off="#CBD2E6",
+        stop_bg="#161A2B",
+        stop_border="#161A2B",
+        stop_fg="#FFFFFF",
         btn_bg="#F1F3FA",
         btn_hover="#E6E9F5",
         btn_pressed="#DCE0F0",
@@ -164,8 +317,8 @@ _SCHEME_PALETTES: dict[tuple[str, str], ThemePalette] = {
         danger_hover="#FEE2E2",
         danger_border="#E5A5A5",
         danger_fg="#B91C1C",
-        rec_bg="#E11D48",
-        rec_hover="#BE123C",
+        rec_bg="#4F46E5",
+        rec_hover="#4338CA",
         table_bg="#FFFFFF",
         table_alt="#F6F7FC",
         table_hover="#EEF0FA",
@@ -187,119 +340,6 @@ _SCHEME_PALETTES: dict[tuple[str, str], ThemePalette] = {
         pill_fg="#121524",
         pill_muted="#505872",
         pill_hover="rgba(18,21,36,0.06)",
-    ),
-    # ---------- 02. Soundstage Pro (Matte titanium/aluminum + vermilion REC) ----------
-    ("soundstage", "dark"): ThemePalette(
-        name="dark",
-        scheme="soundstage",
-        canvas="#151619",
-        canvas_glow="#1C1E23",
-        topbar="#0F1013",
-        card="#1C1E23",
-        surface_2="#24272F",
-        accent_card="#221D1D",
-        accent_card_border="#59332A",
-        input_bg="#14161A",
-        border="#282B33",
-        border_strong="#393E4A",
-        text="#F3F4F6",
-        text_secondary="#9CA3AF",
-        text_muted="#6E7480",
-        accent="#FF642E",
-        accent_end="#E64815",
-        accent_hover="#FF7847",
-        accent_pressed="#CC3D0E",
-        accent_text="#FFFFFF",
-        accent_icon="#FF642E",
-        accent_soft="#282B33",
-        accent_soft_fg="#F3F4F6",
-        btn_bg="#21242B",
-        btn_hover="#2A2E37",
-        btn_pressed="#191B20",
-        btn_border="#30343F",
-        danger_bg="#291618",
-        danger_hover="#3A1D20",
-        danger_border="#702C33",
-        danger_fg="#FDA4AF",
-        rec_bg="#DC2626",
-        rec_hover="#EF4444",
-        table_bg="#181A1F",
-        table_alt="#1D2026",
-        table_hover="#242830",
-        table_header="#131519",
-        table_grid="#23262E",
-        table_sel="#262933",
-        scroll_thumb="#323642",
-        scroll_hover="#464B5B",
-        menu_bg="#1A1C21",
-        badge_bg="#21242B",
-        ok_fg="#34D399",
-        ok_soft="#142921",
-        external_fg="#38BDF8",
-        warn_fg="#FBBF24",
-        err_fg="#FB7185",
-        idle_fg="#818794",
-        pill_bg=(20, 22, 26, 242),
-        pill_border="#363B47",
-        pill_fg="#F3F4F6",
-        pill_muted="#9CA3AF",
-        pill_hover="rgba(255,255,255,0.08)",
-    ),
-    ("soundstage", "light"): ThemePalette(
-        name="light",
-        scheme="soundstage",
-        canvas="#F3F2EE",
-        canvas_glow="#FAF9F6",
-        topbar="#EAE8E2",
-        card="#FFFFFF",
-        surface_2="#F1F0EB",
-        accent_card="#FFF7F4",
-        accent_card_border="#F0C0B0",
-        input_bg="#F6F5F2",
-        border="#DFDDD6",
-        border_strong="#C9C6BC",
-        text="#161719",
-        text_secondary="#555860",
-        text_muted="#82858E",
-        accent="#FF5A1F",
-        accent_end="#E0430E",
-        accent_hover="#FF6D38",
-        accent_pressed="#C4380A",
-        accent_text="#FFFFFF",
-        accent_icon="#E64815",
-        accent_soft="#EFECE6",
-        accent_soft_fg="#161719",
-        btn_bg="#F1F0EB",
-        btn_hover="#E7E5DE",
-        btn_pressed="#DDDAD2",
-        btn_border="#D5D2C9",
-        danger_bg="#FEF2F2",
-        danger_hover="#FEE2E2",
-        danger_border="#E5A5A5",
-        danger_fg="#B91C1C",
-        rec_bg="#DC2626",
-        rec_hover="#B91C1C",
-        table_bg="#FFFFFF",
-        table_alt="#F8F7F4",
-        table_hover="#F1EFEA",
-        table_header="#F2F1EC",
-        table_grid="#E8E6DF",
-        table_sel="#EFECE6",
-        scroll_thumb="#CCC9BF",
-        scroll_hover="#B2AEA2",
-        menu_bg="#FFFFFF",
-        badge_bg="#EFECE6",
-        ok_fg="#15803D",
-        ok_soft="#E7F6EC",
-        external_fg="#0369A1",
-        warn_fg="#B45309",
-        err_fg="#DC2626",
-        idle_fg="#666A73",
-        pill_bg=(255, 255, 255, 246),
-        pill_border="#CBC8BE",
-        pill_fg="#161719",
-        pill_muted="#555860",
-        pill_hover="rgba(22,23,25,0.06)",
     ),
     # ---------- 03. Nordic Fjord (Velvety mid-dark polar slate + ice cyan) ----------
     ("nordic", "dark"): ThemePalette(
@@ -326,6 +366,10 @@ _SCHEME_PALETTES: dict[tuple[str, str], ThemePalette] = {
         accent_icon="#38BDF8",
         accent_soft="#243546",
         accent_soft_fg="#7DD3FC",
+        switch_off="#394559",
+        stop_bg="#2B3748",
+        stop_border="#38BDF8",
+        stop_fg="#EEF3F7",
         btn_bg="#2B3442",
         btn_hover="#343F50",
         btn_pressed="#222935",
@@ -334,8 +378,8 @@ _SCHEME_PALETTES: dict[tuple[str, str], ThemePalette] = {
         danger_hover="#40262E",
         danger_border="#783948",
         danger_fg="#FDA4AF",
-        rec_bg="#E11D48",
-        rec_hover="#F43F5E",
+        rec_bg="#38BDF8",
+        rec_hover="#56C9FA",
         table_bg="#222935",
         table_alt="#27303E",
         table_hover="#2E394A",
@@ -382,6 +426,10 @@ _SCHEME_PALETTES: dict[tuple[str, str], ThemePalette] = {
         accent_icon="#0284C7",
         accent_soft="#E0F1FA",
         accent_soft_fg="#0369A1",
+        switch_off="#BACCD9",
+        stop_bg="#132230",
+        stop_border="#132230",
+        stop_fg="#FFFFFF",
         btn_bg="#EAF1F6",
         btn_hover="#DFEAEE",
         btn_pressed="#D3E1EA",
@@ -390,8 +438,8 @@ _SCHEME_PALETTES: dict[tuple[str, str], ThemePalette] = {
         danger_hover="#FEE2E2",
         danger_border="#E5A5A5",
         danger_fg="#B91C1C",
-        rec_bg="#E11D48",
-        rec_hover="#BE123C",
+        rec_bg="#0284C7",
+        rec_hover="#0369A1",
         table_bg="#FFFFFF",
         table_alt="#F6FAFC",
         table_hover="#EDF4F8",
@@ -416,8 +464,8 @@ _SCHEME_PALETTES: dict[tuple[str, str], ThemePalette] = {
     ),
 }
 
-DARK_PALETTE = _SCHEME_PALETTES[("aurora", "dark")]
-LIGHT_PALETTE = _SCHEME_PALETTES[("aurora", "light")]
+DARK_PALETTE = _SCHEME_PALETTES[("orange", "dark")]
+LIGHT_PALETTE = _SCHEME_PALETTES[("orange", "light")]
 
 PALETTES: dict[str, ThemePalette] = {
     "dark": DARK_PALETTE,
@@ -426,12 +474,12 @@ PALETTES: dict[str, ThemePalette] = {
 
 
 def normalize_color_scheme(scheme: str | None) -> str:
-    val = (scheme or "aurora").strip().lower()
+    val = (scheme or "orange").strip().lower()
     valid = {k for k, _lbl in COLOR_SCHEMES}
-    return val if val in valid else "aurora"
+    return val if val in valid else "orange"
 
 
-def get_palette(theme: str = "dark", scheme: str = "aurora") -> ThemePalette:
+def get_palette(theme: str = "dark", scheme: str = "orange") -> ThemePalette:
     mode = "light" if (theme or "dark").strip().lower() == "light" else "dark"
     sc = normalize_color_scheme(scheme)
     return _SCHEME_PALETTES.get((sc, mode), DARK_PALETTE)
@@ -443,7 +491,7 @@ def _hex_to_colorref(hex_color: str) -> int:
     return r | (g << 8) | (b << 16)
 
 
-def apply_windows_titlebar_theme(widget, theme: str = "dark", scheme: str = "aurora") -> None:
+def apply_windows_titlebar_theme(widget, theme: str = "dark", scheme: str = "orange") -> None:
     """Match native Windows 10/11 titlebar to the active app theme via Win32 DWM."""
     if sys.platform != "win32" or widget is None:
         return
@@ -479,13 +527,13 @@ def apply_windows_titlebar_theme(widget, theme: str = "dark", scheme: str = "aur
         pass
 
 
-def build_qss(theme: str = "dark", scheme: str = "aurora") -> str:
+def build_qss(theme: str = "dark", scheme: str = "orange") -> str:
     p = get_palette(theme, scheme)
     check_file = "check_dark.png" if p.name == "dark" else "check_light.png"
     check_url = (_ASSETS_DIR / check_file).as_posix()
     return f"""
 * {{
-    font-family: "Segoe UI", "Inter", system-ui, sans-serif;
+    font-family: "Onest", "Segoe UI", system-ui, sans-serif;
     font-size: 13px;
     color: {p.text};
 }}
@@ -498,12 +546,11 @@ QWidget#PageBody, QStackedWidget > QWidget, QScrollArea > QWidget > QWidget {{
     background-color: {p.canvas};
 }}
 
-/* Atmospheric top ambient wash on the primary dictation workspace */
 QWidget#StatusWorkspace {{
     background: qlineargradient(
         x1: 0, y1: 0, x2: 0, y2: 1,
         stop: 0.0 {p.canvas_glow},
-        stop: 0.38 {p.canvas},
+        stop: 0.34 {p.canvas},
         stop: 1.0 {p.canvas}
     );
 }}
@@ -564,7 +611,7 @@ QPushButton#NavBtn:hover {{
 }}
 
 QPushButton#NavBtn:checked {{
-    background-color: {p.surface_2};
+    background-color: {p.card};
     border-color: {p.border};
     color: {p.text};
 }}
@@ -586,7 +633,7 @@ QPushButton#SideNavBtn:hover {{
 }}
 
 QPushButton#SideNavBtn:checked {{
-    background-color: {p.surface_2};
+    background-color: {p.card};
     border-color: {p.border};
     color: {p.text};
 }}
@@ -636,7 +683,7 @@ QPushButton#ThemeBtn:hover {{
     background: transparent;
 }}
 
-/* ===== Surfaces (soft layer separation, clean modern borders) ===== */
+/* ===== Surfaces ===== */
 QFrame#Card {{
     background-color: {p.card};
     border: 1px solid {p.border};
@@ -655,8 +702,9 @@ QFrame#DocCard {{
     border-radius: 12px;
 }}
 
+/* Calm brand border during active recording (NEVER red error styling) */
 QFrame#DocCard[recording="true"] {{
-    border: 1.5px solid {p.rec_bg};
+    border: 1.5px solid {p.accent};
 }}
 
 QFrame#DocSplitLeft {{
@@ -689,7 +737,7 @@ QPlainTextEdit#DocView {{
     padding: 0px;
     font-size: 14px;
     color: {p.text};
-    selection-background-color: {p.accent_soft};
+    selection-background-color: {p.table_sel};
     selection-color: {p.text};
 }}
 
@@ -699,7 +747,7 @@ QPlainTextEdit#DocViewMuted {{
     padding: 0px;
     font-size: 13px;
     color: {p.text_secondary};
-    selection-background-color: {p.accent_soft};
+    selection-background-color: {p.table_sel};
     selection-color: {p.text};
 }}
 
@@ -740,7 +788,7 @@ QListWidget#RecentList::item:hover {{
 }}
 
 QListWidget#RecentList::item:selected {{
-    background-color: {p.card};
+    background-color: {p.table_sel};
     color: {p.text};
 }}
 
@@ -844,36 +892,13 @@ QPushButton#LinkBtn:hover {{
     color: {p.text};
 }}
 
-/* Clean neutral toggle chips (accent shown via crisp indicator dot — zero muddy fills) */
-QPushButton#TogglePill {{
-    background: transparent;
-    border: 1px solid {p.border};
-    border-radius: 8px;
-    padding: 5px 12px;
-    color: {p.text_secondary};
-    font-size: 12.5px;
-    font-weight: 600;
-}}
-
-QPushButton#TogglePill:hover {{
-    background-color: {p.btn_bg};
-    color: {p.text};
-    border-color: {p.border_strong};
-}}
-
-QPushButton#TogglePill:checked {{
-    background-color: {p.surface_2};
-    border-color: {p.border_strong};
-    color: {p.text};
-}}
-
 QPushButton#PrimaryBtn {{
     background: qlineargradient(
         x1: 0, y1: 0, x2: 1, y2: 1,
         stop: 0 {p.accent},
         stop: 1 {p.accent_end}
     );
-    border: none;
+    border: 1.5px solid transparent;
     border-radius: 8px;
     padding: 6px 15px;
     color: {p.accent_text};
@@ -881,20 +906,22 @@ QPushButton#PrimaryBtn {{
 }}
 
 QPushButton#PrimaryBtn:hover {{
-    background-color: {p.accent_hover};
+    background: {p.accent_hover};
 }}
 
 QPushButton#PrimaryBtn:pressed {{
-    background-color: {p.accent_pressed};
+    background: {p.accent_pressed};
 }}
 
+/* Calm high-contrast Stop button during active recording (zero red-error alarm) */
 QPushButton#PrimaryBtn[recording="true"] {{
-    background: {p.rec_bg};
-    color: #FFFFFF;
+    background: {p.stop_bg};
+    border: 1.5px solid {p.stop_border};
+    color: {p.stop_fg};
 }}
 
 QPushButton#PrimaryBtn[recording="true"]:hover {{
-    background: {p.rec_hover};
+    background: {p.btn_hover};
 }}
 
 QPushButton#DangerBtn {{
@@ -937,7 +964,7 @@ QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     border-radius: 8px;
     padding: 6px 10px;
     color: {p.text};
-    selection-background-color: {p.accent_soft};
+    selection-background-color: {p.table_sel};
     selection-color: {p.text};
 }}
 
@@ -963,7 +990,7 @@ QComboBox::drop-down {{
 QComboBox QAbstractItemView {{
     background-color: {p.menu_bg};
     border: 1px solid {p.border_strong};
-    selection-background-color: {p.accent_soft};
+    selection-background-color: {p.table_sel};
     selection-color: {p.text};
     color: {p.text};
     padding: 4px;
@@ -1101,8 +1128,8 @@ QMenu::item {{
 }}
 
 QMenu::item:selected {{
-    background-color: {p.accent_soft};
-    color: {p.accent_soft_fg};
+    background-color: {p.table_sel};
+    color: {p.text};
 }}
 
 QMenu::separator {{
@@ -1122,5 +1149,5 @@ QToolTip {{
 """
 
 
-DARK_QSS = build_qss("dark", "aurora")
-LIGHT_QSS = build_qss("light", "aurora")
+DARK_QSS = build_qss("dark", "orange")
+LIGHT_QSS = build_qss("light", "orange")
