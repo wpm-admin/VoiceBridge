@@ -712,5 +712,18 @@ class TestLivePreview(unittest.TestCase):
             self.assertAlmostEqual(dur, 2.0, places=2)
 
 
+class TestThemeQss(unittest.TestCase):
+    def test_dark_and_light_tables_define_alternate_row_color(self) -> None:
+        from voicebridge.ui.theme import build_qss, get_palette
+
+        for mode in ("dark", "light"):
+            pal = get_palette(mode)
+            qss = build_qss(mode)
+            self.assertIn(f"alternate-background-color: {pal.table_alt};", qss)
+            if mode == "dark":
+                # Dark mode must never fall back to white stripes
+                self.assertNotEqual(pal.table_alt.lower(), "#ffffff")
+
+
 if __name__ == "__main__":
     unittest.main()

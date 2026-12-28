@@ -35,6 +35,8 @@ class ThemePalette:
     danger_border: str
     danger_fg: str
     table_bg: str
+    table_alt: str
+    table_hover: str
     table_header: str
     table_grid: str
     table_sel: str
@@ -84,6 +86,8 @@ DARK_PALETTE = ThemePalette(
     danger_border="#7F2F37",
     danger_fg="#FDA4AF",
     table_bg="#12161C",
+    table_alt="#171C24",
+    table_hover="#1E242E",
     table_header="#191E26",
     table_grid="#1F252F",
     table_sel="#2D2218",
@@ -131,6 +135,8 @@ LIGHT_PALETTE = ThemePalette(
     danger_border="#E59A9A",
     danger_fg="#B91C1C",
     table_bg="#FFFFFF",
+    table_alt="#F8F6F2",
+    table_hover="#F2EFE9",
     table_header="#F7F5F1",
     table_grid="#EBE7E0",
     table_sel="#FFEBD4",
@@ -396,14 +402,25 @@ QComboBox QAbstractItemView {{
 
 QTableWidget, QListWidget {{
     background-color: {p.table_bg};
+    alternate-background-color: {p.table_alt};
     border: 1px solid {p.border};
     border-radius: 10px;
     gridline-color: {p.table_grid};
     outline: none;
 }}
 
+QTableCornerButton::section {{
+    background-color: {p.table_header};
+    border: none;
+    border-bottom: 1px solid {p.border};
+}}
+
 QTableWidget::item, QListWidget::item {{
     padding: 6px;
+}}
+
+QTableWidget::item:hover, QListWidget::item:hover {{
+    background-color: {p.table_hover};
 }}
 
 QTableWidget::item:selected, QListWidget::item:selected {{
