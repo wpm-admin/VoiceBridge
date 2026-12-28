@@ -490,6 +490,45 @@ class TestASRAdaptersAndRouter(unittest.TestCase):
             p_uk = mgr.get_provider("uk")
             self.assertNotIsInstance(p_uk, GigaAMProvider)
             self.assertFalse(p_ru.is_loaded())
+            # Regression: ASRManager.close() must alias close_all() for shutdown hooks
+            mgr.close()
+            self.assertEqual(mgr._providers, {})
+
+    def test_quit_app_always_closes_window_and_quits_even_if_cleanup_raises(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from voicebridge.ui.app import VoiceBridgeController
+
+        called: list[str] = []
+
+        def _boom() -> None:
+            called.append("asr_boom")
+            raise RuntimeError("simulated cleanup error")
+
+        dummy = SimpleNamespace(
+            _gpu_prewarm_timer=SimpleNamespace(stop=lambda: called.append("timer")),
+            _preview_worker=None,
+            _stream_session=None,
+            hotkey=SimpleNamespace(stop=lambda: called.append("hotkey")),
+            mic_tester=SimpleNamespace(is_running=False, stop=lambda: None),
+            recorder=SimpleNamespace(is_recording=False, stop_and_drain=lambda: None),
+            asr=SimpleNamespace(close_all=_boom),
+            llm=SimpleNamespace(shutdown_if_owned=lambda: called.append("llm")),
+            overlay=SimpleNamespace(hide=lambda: called.append("overlay_hide")),
+            tray=SimpleNamespace(hide=lambda: called.append("tray_hide")),
+            window=SimpleNamespace(
+                allow_real_close=lambda: called.append("allow_close"),
+                close=lambda: called.append("win_close"),
+            ),
+            app=SimpleNamespace(quit=lambda: called.append("app_quit")),
+        )
+        with patch("voicebridge.ui.app.append_error_trace"):
+            VoiceBridgeController.quit_app(dummy)
+        self.assertIn("asr_boom", called)
+        self.assertIn("llm", called)
+        self.assertIn("allow_close", called)
+        self.assertIn("win_close", called)
+        self.assertEqual(called[-1], "app_quit")
 
 
 class TestTTSSeam(unittest.TestCase):

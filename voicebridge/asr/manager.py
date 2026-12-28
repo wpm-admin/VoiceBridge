@@ -278,6 +278,10 @@ class ASRManager:
             self._providers.clear()
             self._keys.clear()
 
+    def close(self) -> None:
+        """Alias for `close_all()` so shutdown hooks can treat ASRManager like ASRProvider."""
+        self.close_all()
+
 
 def describe_asr_route(settings: AppSettings, language: str = "auto") -> str:
     """Stateless helper for UI to preview which ASR model will run for `language`."""

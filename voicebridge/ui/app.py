@@ -719,25 +719,35 @@ class VoiceBridgeController:
             self.show_main()
 
     def quit_app(self) -> None:
-        self._gpu_prewarm_timer.stop()
-        if self._preview_worker is not None:
-            self._preview_worker.stop()
-            self._preview_worker = None
-        if self._stream_session is not None:
-            self._stream_session.cleanup()
-            self._stream_session = None
-        self.hotkey.stop()
-        if self.mic_tester.is_running:
-            self.mic_tester.stop()
-        if self.recorder.is_recording:
-            self.recorder.stop_and_drain()
-        self.asr.close()
-        self.llm.shutdown_if_owned()
-        self.overlay.hide()
-        self.tray.hide()
-        self.window.allow_real_close()
-        self.window.close()
-        self.app.quit()
+        def _safe(fn) -> None:
+            try:
+                fn()
+            except Exception as exc:
+                append_error_trace("quit_app", exc)
+
+        try:
+            _safe(self._gpu_prewarm_timer.stop)
+            if self._preview_worker is not None:
+                pw = self._preview_worker
+                self._preview_worker = None
+                _safe(pw.stop)
+            if self._stream_session is not None:
+                ss = self._stream_session
+                self._stream_session = None
+                _safe(ss.cleanup)
+            _safe(self.hotkey.stop)
+            if self.mic_tester.is_running:
+                _safe(self.mic_tester.stop)
+            if self.recorder.is_recording:
+                _safe(self.recorder.stop_and_drain)
+            _safe(self.asr.close_all)
+            _safe(self.llm.shutdown_if_owned)
+        finally:
+            _safe(self.overlay.hide)
+            _safe(self.tray.hide)
+            _safe(self.window.allow_real_close)
+            _safe(self.window.close)
+            self.app.quit()
 
 
 def main() -> int:
