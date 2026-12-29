@@ -846,6 +846,44 @@ class TestThemeQss(unittest.TestCase):
             win.allow_real_close()
             win.close()
 
+    def test_statusbar_compute_segment_and_expand_toggle(self) -> None:
+        import os
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+
+        from voicebridge.config import AppSettings, default_presets
+        from voicebridge.ui.main_window import MainWindow
+
+        QApplication.instance() or QApplication([])
+        win = MainWindow(AppSettings(llm_backend="cpu"), default_presets(), [])
+        try:
+            emitted: list[str] = []
+            win.compute_mode_changed.connect(emitted.append)
+
+            self.assertTrue(win.btn_compute_cpu.isChecked())
+            self.assertEqual(win.btn_compute_cpu.text(), "CPU · 0 VRAM")
+            self.assertEqual(win.btn_compute_gpu.text(), "GPU")
+
+            win.btn_compute_gpu.click()
+            self.assertEqual(emitted, ["vulkan"])
+            self.assertTrue(win.btn_compute_gpu.isChecked())
+            self.assertEqual(win.btn_compute_cpu.text(), "CPU")
+            self.assertEqual(win.btn_compute_gpu.text(), "GPU · Vulkan")
+
+            win.sync_compute_button("cpu")
+            self.assertEqual(emitted, ["vulkan"])  # sync must not re-emit
+            self.assertTrue(win.btn_compute_cpu.isChecked())
+            self.assertEqual(win.btn_compute_cpu.text(), "CPU · 0 VRAM")
+
+            self.assertEqual(win.btn_srv_expand.text(), "Подробнее ▴")
+            win._toggle_srv_details()
+            self.assertTrue(win.btn_srv_expand.isChecked())
+            self.assertEqual(win.btn_srv_expand.text(), "Скрыть ▾")
+        finally:
+            win.allow_real_close()
+            win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -612,7 +612,7 @@ QPushButton#NavBtn:hover {{
 
 QPushButton#NavBtn:checked {{
     background-color: {p.card};
-    border-color: {p.border};
+    border-color: {p.border_strong};
     color: {p.text};
 }}
 
@@ -634,7 +634,7 @@ QPushButton#SideNavBtn:hover {{
 
 QPushButton#SideNavBtn:checked {{
     background-color: {p.card};
-    border-color: {p.border};
+    border-color: {p.border_strong};
     color: {p.text};
 }}
 
@@ -683,23 +683,23 @@ QPushButton#ThemeBtn:hover {{
     background: transparent;
 }}
 
-/* ===== Surfaces ===== */
+/* ===== Surfaces (distinct radius hierarchy: Doc 14px > Toolbar/Card 10px > Controls 8px > Status 6px) ===== */
 QFrame#Card {{
     background-color: {p.card};
     border: 1px solid {p.border};
-    border-radius: 12px;
+    border-radius: 10px;
 }}
 
 QFrame#CommandBar {{
     background-color: {p.card};
     border: 1px solid {p.border};
-    border-radius: 12px;
+    border-radius: 10px;
 }}
 
 QFrame#DocCard {{
     background-color: {p.card};
     border: 1px solid {p.border};
-    border-radius: 12px;
+    border-radius: 14px;
 }}
 
 /* Calm brand border during active recording (NEVER red error styling) */
@@ -716,7 +716,7 @@ QFrame#DocSplitRight {{
     background-color: {p.surface_2};
     border: none;
     border-left: 1px solid {p.border};
-    border-top-right-radius: 11px;
+    border-top-right-radius: 13px;
 }}
 
 QFrame#RawDrawer {{
@@ -735,7 +735,7 @@ QPlainTextEdit#DocView {{
     background: transparent;
     border: none;
     padding: 0px;
-    font-size: 14px;
+    font-size: 14.5px;
     color: {p.text};
     selection-background-color: {p.table_sel};
     selection-color: {p.text};
@@ -812,24 +812,79 @@ QFrame#StatusSep {{
 }}
 
 QPushButton#StatusBtn {{
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: 5px;
-    padding: 2px 8px;
+    background-color: {p.btn_bg};
+    border: 1px solid {p.btn_border};
+    border-radius: 6px;
+    padding: 0px 10px;
     color: {p.text_secondary};
     font-size: 11.5px;
-    font-weight: 500;
+    font-weight: 600;
 }}
 
 QPushButton#StatusBtn:hover {{
-    background-color: {p.btn_bg};
+    background-color: {p.btn_hover};
+    border-color: {p.border_strong};
     color: {p.text};
+}}
+
+QPushButton#StatusBtn:pressed {{
+    background-color: {p.btn_pressed};
 }}
 
 QPushButton#StatusBtn:checked {{
     background-color: {p.surface_2};
+    border-color: {p.border_strong};
     color: {p.text};
+}}
+
+QPushButton#StatusActionBtn {{
+    background-color: {p.btn_bg};
+    border: 1px solid {p.btn_border};
+    border-radius: 6px;
+    padding: 0px 10px;
+    color: {p.text};
+    font-size: 11.5px;
     font-weight: 600;
+}}
+
+QPushButton#StatusActionBtn:hover {{
+    background-color: {p.btn_hover};
+    border-color: {p.border_strong};
+}}
+
+QPushButton#StatusActionBtn:pressed {{
+    background-color: {p.btn_pressed};
+}}
+
+QFrame#ComputeSeg {{
+    background-color: {p.input_bg};
+    border: 1px solid {p.btn_border};
+    border-radius: 7px;
+}}
+
+QPushButton#SegBtn {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 0px 9px;
+    color: {p.text_secondary};
+    font-size: 11.5px;
+    font-weight: 600;
+}}
+
+QPushButton#SegBtn:hover {{
+    background-color: {p.btn_hover};
+    color: {p.text};
+}}
+
+QPushButton#SegBtn:checked {{
+    background-color: {p.card if p.name == "light" else p.surface_2};
+    border: 1px solid {p.border_strong};
+    color: {p.text};
+}}
+
+QPushButton#SegBtn[gpu="true"]:checked {{
+    color: {p.accent_icon};
 }}
 
 /* ===== Buttons & Controls ===== */

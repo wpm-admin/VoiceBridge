@@ -641,7 +641,8 @@ class MainWindow(QMainWindow):
         df_lay = QHBoxLayout(doc_footer)
         df_lay.setContentsMargins(20, 8, 20, 9)
         df_lay.setSpacing(10)
-        self._doc_footer_left = QLabel("Ожидание диктовки")
+        hk_init = _format_hotkey_label(self._settings.hotkey)
+        self._doc_footer_left = QLabel(f"Нажмите {hk_init} или «Записать»")
         self._doc_footer_left.setObjectName("MutedText")
         self._doc_footer_right = QLabel("")
         self._doc_footer_right.setObjectName("MutedText")
@@ -815,17 +816,17 @@ class MainWindow(QMainWindow):
     def _build_statusbar(self) -> QWidget:
         bar = QFrame()
         bar.setObjectName("StatusBar")
-        bar.setFixedHeight(34)
+        bar.setFixedHeight(38)
         lay = QHBoxLayout(bar)
         lay.setContentsMargins(14, 0, 12, 0)
-        lay.setSpacing(10)
+        lay.setSpacing(8)
 
         self.status_mic_lbl = QLabel("Микрофон: проверка…")
         self.status_mic_lbl.setObjectName("MutedText")
 
         sep1 = QFrame()
         sep1.setObjectName("StatusSep")
-        sep1.setFixedHeight(12)
+        sep1.setFixedHeight(14)
 
         self.status_asr_lbl = QLabel("ASR: авто")
         self.status_asr_lbl.setObjectName("MutedText")
@@ -835,40 +836,69 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.status_asr_lbl)
         lay.addStretch(1)
 
-        self.srv_badge = QLabel("○ Переводчик выкл")
+        self.srv_badge = QLabel("○ Переводчик: выкл")
         self.srv_badge.setObjectName("MutedText")
         self.sidebar_server_lbl = self.srv_badge  # single status label — zero duplication
 
         self.btn_srv_quick_start = QPushButton("Включить")
-        self.btn_srv_quick_start.setObjectName("StatusBtn")
+        self.btn_srv_quick_start.setObjectName("StatusActionBtn")
+        self.btn_srv_quick_start.setFixedHeight(26)
         self.btn_srv_quick_start.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_srv_quick_start.setToolTip("Запустить локальный переводчик")
         self.btn_srv_quick_start.clicked.connect(self.server_start_requested.emit)
 
         sep2 = QFrame()
         sep2.setObjectName("StatusSep")
-        sep2.setFixedHeight(12)
+        sep2.setFixedHeight(14)
 
+        # Smart 2-segment compute switcher: active side shows full detail ("CPU · 0 VRAM" | "GPU")
         is_gpu = (self._settings.llm_backend or "cpu").strip().lower() == "vulkan"
-        self.btn_compute_toggle = QPushButton("GPU · Vulkan" if is_gpu else "CPU · 0 VRAM")
-        self.btn_compute_toggle.setObjectName("ComputeBtn")
-        self.btn_compute_toggle.setCheckable(True)
-        self.btn_compute_toggle.setChecked(is_gpu)
-        self.btn_compute_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_compute_toggle.setToolTip(
-            "Переключить вычисления переводчика: CPU (0 VRAM) ↔ GPU (Vulkan)"
-        )
-        self.btn_compute_toggle.toggled.connect(self._on_compute_toggled)
+        compute_seg = QFrame()
+        compute_seg.setObjectName("ComputeSeg")
+        compute_seg.setFixedHeight(26)
+        seg_lay = QHBoxLayout(compute_seg)
+        seg_lay.setContentsMargins(2, 2, 2, 2)
+        seg_lay.setSpacing(2)
 
-        self.btn_srv_expand = QPushButton("Подробнее")
+        self.btn_compute_cpu = QPushButton("CPU" if is_gpu else "CPU · 0 VRAM")
+        self.btn_compute_cpu.setObjectName("SegBtn")
+        self.btn_compute_cpu.setCheckable(True)
+        self.btn_compute_cpu.setFixedHeight(20)
+        self.btn_compute_cpu.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_compute_cpu.setToolTip("Запускать переводчик на процессоре (0 МБ VRAM)")
+
+        self.btn_compute_gpu = QPushButton("GPU · Vulkan" if is_gpu else "GPU")
+        self.btn_compute_gpu.setObjectName("SegBtn")
+        self.btn_compute_gpu.setProperty("gpu", "true")
+        self.btn_compute_gpu.setCheckable(True)
+        self.btn_compute_gpu.setFixedHeight(20)
+        self.btn_compute_gpu.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_compute_gpu.setToolTip("Ускорить переводчик на видеокарте (Vulkan GPU)")
+
+        self._compute_group = QButtonGroup(self)
+        self._compute_group.setExclusive(True)
+        self._compute_group.addButton(self.btn_compute_cpu, 0)
+        self._compute_group.addButton(self.btn_compute_gpu, 1)
+        self.btn_compute_cpu.setChecked(not is_gpu)
+        self.btn_compute_gpu.setChecked(is_gpu)
+        self.btn_compute_toggle = self.btn_compute_gpu  # backwards-compatible alias
+        self._compute_group.idClicked.connect(self._on_compute_segment_clicked)
+
+        seg_lay.addWidget(self.btn_compute_cpu)
+        seg_lay.addWidget(self.btn_compute_gpu)
+
+        self.btn_srv_expand = QPushButton("Подробнее ▴")
         self.btn_srv_expand.setObjectName("StatusBtn")
+        self.btn_srv_expand.setCheckable(True)
+        self.btn_srv_expand.setFixedHeight(26)
         self.btn_srv_expand.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_srv_expand.setToolTip("Показать или скрыть подробную панель переводчика")
         self.btn_srv_expand.clicked.connect(self._toggle_srv_details)
 
         lay.addWidget(self.srv_badge)
         lay.addWidget(self.btn_srv_quick_start)
         lay.addWidget(sep2)
-        lay.addWidget(self.btn_compute_toggle)
+        lay.addWidget(compute_seg)
         lay.addWidget(self.btn_srv_expand)
         return bar
 
@@ -1680,17 +1710,22 @@ class MainWindow(QMainWindow):
         self.apply_theme(next_theme)
         self.theme_changed.emit(next_theme)
 
-    def _on_compute_toggled(self, checked: bool) -> None:
-        mode = "vulkan" if checked else "cpu"
-        self.btn_compute_toggle.setText("GPU · Vulkan" if checked else "CPU · 0 VRAM")
-        self.compute_mode_changed.emit(mode)
+    def _apply_compute_segment_labels(self, is_gpu: bool) -> None:
+        self.btn_compute_cpu.setText("CPU" if is_gpu else "CPU · 0 VRAM")
+        self.btn_compute_gpu.setText("GPU · Vulkan" if is_gpu else "GPU")
+
+    def _on_compute_segment_clicked(self, seg_id: int) -> None:
+        is_gpu = seg_id == 1
+        self._apply_compute_segment_labels(is_gpu)
+        self.compute_mode_changed.emit("vulkan" if is_gpu else "cpu")
 
     def sync_compute_button(self, backend: str) -> None:
         is_gpu = (backend or "cpu").strip().lower() == "vulkan"
-        self.btn_compute_toggle.blockSignals(True)
-        self.btn_compute_toggle.setChecked(is_gpu)
-        self.btn_compute_toggle.setText("GPU · Vulkan" if is_gpu else "CPU · 0 VRAM")
-        self.btn_compute_toggle.blockSignals(False)
+        self._compute_group.blockSignals(True)
+        self.btn_compute_cpu.setChecked(not is_gpu)
+        self.btn_compute_gpu.setChecked(is_gpu)
+        self._apply_compute_segment_labels(is_gpu)
+        self._compute_group.blockSignals(False)
 
     def _apply_mic_label_color(self) -> None:
         pal = get_palette(self._theme, self._color_scheme)
@@ -1786,7 +1821,8 @@ class MainWindow(QMainWindow):
         words = len((text or "").split())
         chars = len((text or "").strip())
         if words == 0:
-            self._doc_footer_left.setText("Ожидание диктовки")
+            hk = _format_hotkey_label(self._settings.hotkey)
+            self._doc_footer_left.setText(f"Нажмите {hk} или «Записать»")
             self._doc_footer_right.setText("")
             return
         self._doc_footer_left.setText(f"Слов: {words} · Символов: {chars}")
@@ -1828,7 +1864,8 @@ class MainWindow(QMainWindow):
     def _set_srv_expanded(self, expanded: bool) -> None:
         self._srv_expanded = bool(expanded)
         self.srv_card.setVisible(self._srv_expanded)
-        self.btn_srv_expand.setText("Скрыть" if self._srv_expanded else "Подробнее")
+        self.btn_srv_expand.setChecked(self._srv_expanded)
+        self.btn_srv_expand.setText("Скрыть ▾" if self._srv_expanded else "Подробнее ▴")
         stopped_or_err = self._last_server_status is None or self._last_server_status.state in ("stopped", "error")
         self.btn_srv_quick_start.setVisible(stopped_or_err and not self._srv_expanded)
 
