@@ -144,7 +144,9 @@ _SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([,.;:!?])")
 _MULTI_COMMA_RE = re.compile(r"(?:,\s*){2,}")
 _MULTI_DASH_RE = re.compile(r"(?:[—–-]\s*){2,}")
 _LEADING_PUNCT_RE = re.compile(r"^[\s,;:…]+")
-_SENTENCE_CAP_RE = re.compile(r"(^|[.!?]\s+)([a-zа-яё])")
+# Do not capitalize after an ellipsis ("..." / ".."): it marks a trailing pause,
+# not a new sentence. The lookbehind skips a dot that follows another dot.
+_SENTENCE_CAP_RE = re.compile(r"(^|(?<!\.)[.!?]\s+)([a-zа-яё])")
 _COMMA_BEFORE_END_PUNCT_RE = re.compile(r",\s*([.!?])")
 
 

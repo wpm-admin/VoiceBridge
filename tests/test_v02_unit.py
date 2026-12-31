@@ -51,6 +51,18 @@ class TestTextCleanup(unittest.TestCase):
             "Организовать работу.",
         )
 
+    def test_no_sentence_capitalization_after_ellipsis(self) -> None:
+        from voicebridge.text_cleanup import clean_fillers
+
+        self.assertEqual(
+            clean_fillers("ну это... потом сделаем. и ещё раз", language="ru"),
+            "Ну это... потом сделаем. И ещё раз",
+        )
+        self.assertEqual(
+            clean_fillers("вот так.. и дальше", language="ru"),
+            "Вот так.. и дальше",
+        )
+
     def test_preserves_units_german_abbreviations_cli_and_legitimate_repeats(self) -> None:
         from voicebridge.text_cleanup import clean_fillers
 
