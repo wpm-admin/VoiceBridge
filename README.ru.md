@@ -93,6 +93,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\download_model.ps1
 
 - **Владелец и автор идеи:** [@wpm-admin](https://github.com/wpm-admin)
 - **Соавтор по архитектуре и разработке:** Antigravity (AI-ассистент Google DeepMind)
+- **Соавтор по разработке:** Qwen Code (AI-агент Alibaba Group)
 - **Используемые открытые движки и модели:**
   - [istupakov/onnx-asr](https://github.com/istupakov/onnx-asr) + [GigaAM v4](https://huggingface.co/istupakov/gigaam-v4-onnx) — быстрая билингвальная (`RU + EN`) модель распознавания речи с пунктуацией;
   - [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0) — распознавание речи (`Parakeet TDT v3`, `Whisper Turbo`);

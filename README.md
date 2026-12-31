@@ -96,6 +96,7 @@ For developers, [mise.toml](mise.toml) provides `mise run setup`, `mise run test
 
 - **Owner & creator:** [@wpm-admin](https://github.com/wpm-admin)
 - **Architecture & development co-author:** Antigravity (Google DeepMind AI assistant)
+- **Development co-author:** Qwen Code (Alibaba Group AI coding agent)
 - **Open-source engines & models:**
   - [istupakov/onnx-asr](https://github.com/istupakov/onnx-asr) + [GigaAM v4](https://huggingface.co/istupakov/gigaam-v4-onnx) — fast bilingual (`RU + EN`) ASR with built-in punctuation;
   - [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0) — offline speech recognition (`Parakeet TDT v3`, `Whisper Turbo`);
