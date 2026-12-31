@@ -13,8 +13,8 @@
 
 | Порядок | Тип | Задача | Статус |
 |---|---|---|---|
-| **1** | `fix` | Проверка открытых багов и стабильности перед упаковкой (живой прогон длинной речи с переводом `HY-MT1.5` и проверка `UK`/`BE`) | `first-priority` |
-| **2** | `feat` | Упаковка для Windows (`PySide6-Essentials`, `PyInstaller --onedir` + `Inno Setup`) | `queued` |
+| **1** | `fix` | Предпаковочная гигиена (`mpv_path`, 0 ошибок `pyright`, `docs/settings.example.json`, актуализация `BACKLOG.md` и `AGENTS.md`) | `done` (`524e178`) |
+| **2** | `feat` | Упаковка для Windows (`PySide6-Essentials`, `PyInstaller --onedir` + `Inno Setup 6`) — [feat-windows-packaging.md](feat-windows-packaging.md) | `planned` |
 
 ## Шаблон плана (копировать в новый файл)
 
