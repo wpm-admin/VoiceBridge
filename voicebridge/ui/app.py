@@ -171,6 +171,7 @@ class VoiceBridgeController:
         menu.addAction("Открыть окно", self.show_main)
         menu.addAction("Показать / скрыть оверлей", self.toggle_overlay)
         menu.addAction("Старт / Стоп записи", self.toggle_record)
+        menu.addAction("Вставить последнее", self.insert_last)
         menu.addSeparator()
         menu.addAction("Выход (полностью)", self.quit_app)
         self.tray.setContextMenu(menu)
@@ -749,6 +750,20 @@ class VoiceBridgeController:
     def _copy_last(self) -> None:
         if self._last_text:
             self._copy_text(self._last_text)
+
+    def insert_last(self) -> None:
+        """Re-paste the last dictation result into the active window (Insert Last).
+
+        Guards prevent a double paste while a stop is in flight and a surprising
+        re-paste mid-recording.
+        """
+        if self._busy_dictation or self.recorder.is_recording:
+            return
+        if not self._last_text:
+            return
+        copy_and_optionally_paste(
+            self._last_text, auto_paste=True, delay_ms=self.settings.paste_delay_ms
+        )
 
     def _copy_text(self, text: str) -> None:
         if text:
