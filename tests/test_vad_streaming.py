@@ -18,7 +18,7 @@ from voicebridge.llm_server import LLMServerManager
 from voicebridge.pipeline import DictationPipeline
 from voicebridge.storage import HistoryStore
 from voicebridge.stream_pipeline import ChunkedStreamSession, join_chunk_texts
-from voicebridge.text_processor import LocalLlamaProcessor
+from voicebridge.text_processor import LocalLlamaProcessor, RegexCleanupProcessor
 from voicebridge.vad_chunker import AudioChunk, VadChunker
 
 
@@ -221,6 +221,44 @@ class _StubStreamRecorder:
             return rem
 
 
+class _ReplyStubASR:
+    """Sequential replies; records the sample count of every decode call."""
+
+    def __init__(self, replies: list[str]) -> None:
+        self._replies = list(replies)
+        self.calls: list[int] = []
+
+    def transcribe_samples(self, samples, sample_rate: int = 16000, language: str = "auto") -> ASRResult:
+        self.calls.append(len(samples))
+        i = len(self.calls) - 1
+        txt = self._replies[i] if i < len(self._replies) else ""
+        return ASRResult(
+            text=txt,
+            language=language,
+            model_name="FakeParakeet",
+            duration_sec=len(samples) / float(sample_rate),
+        )
+
+
+def _run_stream_session(blocks: list[np.ndarray], asr, mode: ModeConfig):
+    rec = _StubStreamRecorder(blocks)
+    session = ChunkedStreamSession(
+        recorder=rec,
+        asr=asr,
+        processor=RegexCleanupProcessor(),
+        mode=mode,
+        rules=[],
+        chunker=VadChunker(sample_rate=16000, min_speech_sec=0.8, silence_sec=0.5),
+        poll_interval_sec=0.03,
+        enable_intra_preview=False,
+    )
+    session.start()
+    deadline = time.time() + 2.0
+    while rec._queue and time.time() < deadline:
+        time.sleep(0.03)
+    return session.finish()
+
+
 class TestChunkedStreamSession(unittest.TestCase):
     def test_ordered_streaming_asr_and_background_hymt_with_cleanup(self) -> None:
         srv, port, prompts = _start_ordered_mock_llm()
@@ -302,16 +340,18 @@ class TestChunkedStreamSession(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
-    def test_non_translate_mode_skips_hymt_and_cleans_joined_text(self) -> None:
+    def test_non_translate_mode_skips_hymt_and_redecodes_full_audio(self) -> None:
         srv, port, prompts = _start_ordered_mock_llm()
         try:
             blocks = [_tone(1.0), _silence(0.75), _tone(1.0)]
             rec = _StubStreamRecorder(blocks)
-            replies = ["Ээ первая часть", "эмм вторая часть."]
+            replies = ["Ээ первая часть", "эмм вторая часть.", "Ээ первая часть, эмм вторая часть."]
             i = {"k": 0}
+            seen: list[int] = []
 
             class _StubASR:
                 def transcribe_samples(self, samples, sample_rate: int = 16000, language: str = "auto") -> ASRResult:
+                    seen.append(len(samples))
                     t = replies[i["k"]]
                     i["k"] += 1
                     return ASRResult(text=t, language=language, model_name="FakeParakeet", duration_sec=1.0)
@@ -334,10 +374,57 @@ class TestChunkedStreamSession(unittest.TestCase):
             res = session.finish()
 
             self.assertEqual(len(prompts), 0)
-            self.assertEqual(res.final_text, "Первая часть вторая часть.")
+            # 2 chunk decodes + 1 single-pass full re-decode over all 2.75 s
+            self.assertEqual(i["k"], 3)
+            self.assertEqual(seen[2], 44000)
+            self.assertEqual(res.raw_text, "Ээ первая часть, эмм вторая часть.")
+            self.assertEqual(res.final_text, "Первая часть, вторая часть.")
+            self.assertIsNone(session._full_audio_parts)
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_full_redecode_skipped_in_translate_mode(self) -> None:
+        asr = _ReplyStubASR(["Первая.", "Вторая."])
+        res = _run_stream_session(
+            [_tone(1.0), _silence(0.75), _tone(1.0)],
+            asr,
+            ModeConfig(source_lang="ru", translate_enabled=True, target_lang="en", cleanup_enabled=True),
+        )
+        self.assertEqual(len(asr.calls), 2)
+        self.assertEqual(res.raw_text, "Первая. Вторая.")
+
+    def test_full_redecode_skipped_for_single_chunk(self) -> None:
+        asr = _ReplyStubASR(["Одна фраза."])
+        res = _run_stream_session(
+            [_tone(1.0)],
+            asr,
+            ModeConfig(source_lang="ru", translate_enabled=False, cleanup_enabled=True),
+        )
+        self.assertEqual(len(asr.calls), 1)
+        self.assertEqual(res.raw_text, "Одна фраза.")
+
+    def test_full_redecode_skipped_over_cap(self) -> None:
+        asr = _ReplyStubASR(["Первая.", "Вторая."])
+        with patch("voicebridge.stream_pipeline.FULL_REDECODE_MAX_SEC", 0.5):
+            res = _run_stream_session(
+                [_tone(1.0), _silence(0.75), _tone(1.0)],
+                asr,
+                ModeConfig(source_lang="ru", translate_enabled=False, cleanup_enabled=True),
+            )
+        self.assertEqual(len(asr.calls), 2)
+        self.assertEqual(res.raw_text, "Первая. Вторая.")
+
+    def test_full_redecode_empty_result_keeps_joined_text(self) -> None:
+        asr = _ReplyStubASR(["Ээ первая часть", "эмм вторая часть.", ""])
+        res = _run_stream_session(
+            [_tone(1.0), _silence(0.75), _tone(1.0)],
+            asr,
+            ModeConfig(source_lang="ru", translate_enabled=False, cleanup_enabled=True),
+        )
+        self.assertEqual(len(asr.calls), 3)
+        self.assertEqual(res.raw_text, "Ээ первая часть эмм вторая часть.")
+        self.assertEqual(res.final_text, "Первая часть вторая часть.")
 
 
 class TestErrorTraceLogging(unittest.TestCase):

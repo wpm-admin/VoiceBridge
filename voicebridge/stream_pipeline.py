@@ -14,6 +14,10 @@ from .live_preview import is_preview_fresh_enough, should_refresh_preview
 from .text_processor import TextProcessor
 from .vad_chunker import AudioChunk, VadChunker
 
+# Cap for the single-pass full-audio re-decode on Stop. Longer recordings keep the
+# chunk-joined result to bound latency and memory.
+FULL_REDECODE_MAX_SEC = 180.0
+
 
 def join_chunk_texts(parts: list[str]) -> str:
     """Join ordered chunk transcripts/translations cleanly without extra spaces."""
@@ -105,6 +109,12 @@ class ChunkedStreamSession:
         self._open_preview_text = ""
         self._open_preview_ms = 0
 
+        # Full recording kept for a single-pass re-decode on Stop (non-translation only),
+        # so final punctuation/casing span the whole utterance instead of per-chunk fragments.
+        # None = recording exceeded FULL_REDECODE_MAX_SEC; keep the chunk-joined result.
+        self._full_audio_parts: list | None = []
+        self._full_audio_samples = 0
+
     def start(self) -> None:
         if self._poll_thread is not None and self._poll_thread.is_alive():
             return
@@ -136,6 +146,14 @@ class ChunkedStreamSession:
         if raw_joined or final_joined:
             self._on_preview(raw_joined, final_joined)
 
+    def _collect_full_audio(self, block) -> None:
+        if self._full_audio_parts is None:
+            return
+        self._full_audio_parts.append(block)
+        self._full_audio_samples += len(block)
+        if self._full_audio_samples > int(FULL_REDECODE_MAX_SEC * self._sample_rate):
+            self._full_audio_parts = None
+
     def _poll_loop(self) -> None:
         while not self._stop_event.wait(self._poll_interval_sec):
             if not getattr(self._recorder, "is_recording", False):
@@ -143,6 +161,7 @@ class ChunkedStreamSession:
             block = self._recorder.drain_samples()
             if block is None or len(block) == 0:
                 continue
+            self._collect_full_audio(block)
             with self._chunker_lock:
                 self._total_samples += len(block)
                 closed = self._chunker.feed(block)
@@ -285,6 +304,7 @@ class ChunkedStreamSession:
         tail = self._recorder.stop_and_drain()
         with self._chunker_lock:
             if tail is not None and len(tail) > 0:
+                self._collect_full_audio(tail)
                 self._total_samples += len(tail)
                 for ch in self._chunker.feed(tail):
                     self._asr_queue.put(ch)
@@ -319,8 +339,35 @@ class ChunkedStreamSession:
                 llm_model = self._llm_model
                 chunk_count = self._chunk_count
 
+            # Single-pass re-decode of the whole recording: the model sees the full
+            # utterance, so punctuation/casing follow real sentence boundaries instead
+            # of per-chunk fragments. Optional enhancement: on any failure or empty
+            # result keep the chunk-joined text.
+            if (
+                self._full_audio_parts
+                and chunk_count > 1
+                and audio_sec <= FULL_REDECODE_MAX_SEC
+                and not self._mode.translate_enabled
+                and not llm_model
+            ):
+                try:
+                    import numpy as np
+
+                    full_samples = np.concatenate(self._full_audio_parts, axis=0)
+                    t0 = time.perf_counter()
+                    res = self._transcribe_samples(full_samples, self._sample_rate)
+                    asr_ms += int(round((time.perf_counter() - t0) * 1000))
+                    full_raw = res.text.strip()
+                    if full_raw:
+                        raw_text = full_raw
+                        if res.model_name:
+                            asr_model = res.model_name
+                except Exception:
+                    pass
+
             # For non-LLM paths (no translation and no instruct LLM), re-run dictionary
-            # + 0 ms regex cleanup on the joined text so cross-pause matches also work.
+            # + 0 ms regex cleanup on the joined or fully re-decoded text so cross-pause
+            # matches also work.
             if raw_text and not self._mode.translate_enabled and not llm_model:
                 dict_text, dict_hits = (
                     apply_dictionary(raw_text, self._rules)
@@ -373,3 +420,5 @@ class ChunkedStreamSession:
             self._open_preview_text = ""
             self._open_preview_samples = 0
             self._open_preview_dur = 0.0
+            self._full_audio_parts = None
+            self._full_audio_samples = 0
