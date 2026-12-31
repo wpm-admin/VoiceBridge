@@ -15,7 +15,7 @@
 
 | Порядок | Тип | Задача | Статус |
 |---|---|---|---|
-| **1** | `feat` | Локальный Bridge API (OpenAI-совместимый) | `queued` |
+| **1** | `feat` | Локальный Bridge API — [feat-local-bridge-api.md](feat-local-bridge-api.md) | `in-progress` |
 
 ## Шаблон плана (копировать в новый файл)
 
