@@ -13,7 +13,7 @@
 
 | Порядок | Тип | Задача | Статус |
 |---|---|---|---|
-| **1** | `fix` | Предпаковочная гигиена (`mpv_path`, 0 ошибок `pyright`, `docs/settings.example.json`, актуализация `BACKLOG.md` и `AGENTS.md`) | `done` (`524e178`) |
+| **1** | `feat` | Кнопка «Посмотреть оригинал» в Истории — [feat-history-original-view.md](feat-history-original-view.md) | `in-progress` |
 | **2** | `feat` | Упаковка для Windows (`PySide6-Essentials`, `PyInstaller --onedir` + `Inno Setup 6`) — [feat-windows-packaging.md](feat-windows-packaging.md) | `planned` |
 
 ## Шаблон плана (копировать в новый файл)
