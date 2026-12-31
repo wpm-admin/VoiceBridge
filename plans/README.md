@@ -15,7 +15,7 @@
 
 | Порядок | Тип | Задача | Статус |
 |---|---|---|---|
-| **1** | `feat` | Голосовая пунктуация — [feat-spoken-punctuation.md](feat-spoken-punctuation.md) | `in-progress` |
+| **1** | `feat` | Чат-стиль текста (casual / veryCasual) | `queued` |
 
 ## Шаблон плана (копировать в новый файл)
 
