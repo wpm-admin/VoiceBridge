@@ -11,18 +11,23 @@ Local, privacy-first Windows desktop app for voice dictation with auto-paste, in
   - **`Translate`** toggle (when off, output stays in the spoken language; when on, translates to the selected target language);
   - **`Clean speech`** toggle (instant 0 ms regex filler/stutter removal; optional LLM editing when using an instruct model).
 - **Modern PySide6 UI:**
-  - Dark and Light themes with a live `☀` / `☾` toggle, warm amber accent, and **Rubik** font;
+  - Dark and Light themes with a live `☀` / `☾` toggle, warm amber accent, and the bundled **Onest** font;
   - Clean two-row header, collapsible translator panel, floating HUD overlay with live VAD-chunked preview, and system tray icon.
 - **Smart per-language offline ASR routing:**
-  - VoiceBridge automatically picks the optimal local ASR model for the selected speech language and unloads inactive models from RAM — you only need to download the languages you actually use (and you can still override the engine manually in Settings at any time):
+  - Download only the models for the languages you actually use. VoiceBridge picks the best local model for the selected speech language and unloads inactive models from RAM:
+    - **RU + EN dictation only:** download just `GigaAM v4` (`~241 MB`). When it is the only ASR model installed, `Auto` uses it automatically.
+    - **Other European languages (`UK` / `IT` / `FR` / `DE` / ...):** download `Parakeet TDT v3` (`~641 MB`, 25 EU languages).
+    - **`BE` / `JA` / `ZH`:** download `Whisper Turbo` (`~989 MB`).
+  - Default routing (any engine can still be pinned manually in Settings):
 
 | Speech language / task | Default local model | Size |
 |---|---|---|
 | **`Auto` (default) / `UK` / `IT` / `FR` / `DE`** | `Parakeet TDT v3 ONNX` (`sherpa-onnx`, CPU, 25 EU langs) | `~641 MB` |
-| **`RU` / `EN`** *(optional priority for `Auto`)* | `GigaAM v4 e2e int8` (`onnx-asr`, CPU, bilingual RU+EN with punctuation) | `~241 MB` |
-| **`BE` / `JA` / `ZH`** *(forced language)* | `Whisper Turbo ONNX` (`sherpa-onnx`, CPU) | `~989 MB` |
+| **`RU` / `EN`** | `GigaAM v4 e2e int8` (`onnx-asr`, CPU, bilingual RU+EN with punctuation) | `~241 MB` |
+| **`BE` / `JA` / `ZH`** | `Whisper Turbo ONNX` (`sherpa-onnx`, CPU) | `~989 MB` |
 | **Translation** *(only when Translate is enabled)* | `HY-MT1.5-1.8B-Q8_0` (`llama.cpp`, CPU or Vulkan GPU) | `~1.78 GB` |
 
+  - With both models installed, `Auto` prefers Parakeet; switch the priority to GigaAM in Settings → ASR.
   - Optional `whisper.cpp` (CPU/Vulkan) and legacy `parakeet.dll` adapters are also supported.
 - **Local translator (`llama.cpp`):**
   - Standard `llama-server.exe` (CPU `0 VRAM` by default, or universal **Vulkan GPU** for NVIDIA / AMD / Intel);
@@ -32,6 +37,13 @@ Local, privacy-first Windows desktop app for voice dictation with auto-paste, in
   - Microphone deduplication (`WASAPI > DirectSound > MME > WDM-KS`), unplugged-device detection (`NO_MIC_ERR`), auto-reset after 2 consecutive failures, and `local_only = True` by default (blocks non-local APIs and `0.0.0.0` binds).
 - **History, dictionary, subtitles:**
   - Local SQLite history (`data/history.db`, text only), `Custom Dictionary`, and batch audio/video transcription to `.srt` / `.ass` / `.txt`.
+- **Dictation extras (opt-in, off by default):**
+  - Spoken punctuation: «знак запятая» → `,`, «знак точка» → `.`, plus dashes, quotes, brackets and line breaks (RU/EN; the «знак» prefix guards against false triggers and is configurable, e.g. `sign` for English);
+  - Chat text styles: `Chat` drops the final period; `Chat minimal` lowercases the text and removes prose punctuation while keeping URLs, numbers and abbreviations like `т.е.`;
+  - Parakeet hotwords: dictionary terms are fed as hotwords (beam search) so names and jargon are recognized more accurately;
+  - Insert Last: a tray action re-pastes the last result into the active window, guarded against double-paste while recording.
+- **Local Bridge API (opt-in, `127.0.0.1:18090`):**
+  - OpenAI-compatible `POST /v1/audio/transcriptions` (WAV), `POST /v1/postprocess`, `GET /v1/history` and dictionary endpoints; browser requests (`Origin`) are rejected, so local agents can transcribe without the cloud.
 - **Ready for v0.3:** lightweight `TTSProvider` contract for future voice responses.
 
 ## Quick Start (Windows)
@@ -39,9 +51,9 @@ Local, privacy-first Windows desktop app for voice dictation with auto-paste, in
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-# Default EN / EU + UK / BE / JA / ZH models (Parakeet + Whisper):
+# Multilingual dictation: Parakeet (Auto / UK / IT / FR / DE) + Whisper (BE / JA / ZH):
 powershell -ExecutionPolicy Bypass -File .\scripts\download_sherpa_models.ps1
-# Optional — best accuracy for RU + EN (~241 MB):
+# RU + EN only? Skip the line above and download just GigaAM (~241 MB) — Auto will use it:
 powershell -ExecutionPolicy Bypass -File .\scripts\download_gigaam_model.ps1
 # Optional — local translator HY-MT1.5-1.8B (~1.78 GB):
 powershell -ExecutionPolicy Bypass -File .\scripts\download_model.ps1
