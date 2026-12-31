@@ -15,7 +15,7 @@
 
 | Порядок | Тип | Задача | Статус |
 |---|---|---|---|
-| **1** | `feat` | Чат-стиль текста — [feat-chat-text-style.md](feat-chat-text-style.md) | `in-progress` |
+| **1** | `feat` | Локальный Bridge API (OpenAI-совместимый) | `queued` |
 
 ## Шаблон плана (копировать в новый файл)
 
