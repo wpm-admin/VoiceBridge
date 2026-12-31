@@ -47,10 +47,19 @@ class ASRManager:
         self._lock = threading.Lock()
         self._providers: dict[str, ASRProvider] = {}
         self._keys: dict[str, tuple] = {}
+        self._hotwords: str = ""
 
     def update_settings(self, settings: AppSettings) -> None:
         with self._lock:
             self.settings = settings
+
+    def set_hotwords(self, hotwords: str) -> None:
+        """Boost dictionary terms in Parakeet; forwarded to the sherpa provider (empty disables)."""
+        with self._lock:
+            self._hotwords = (hotwords or "").strip()
+            for prov in self._providers.values():
+                if isinstance(prov, SherpaOnnxProvider):
+                    prov.set_hotwords(self._hotwords)
 
     def _has_gigaam(self, s: AppSettings) -> bool:
         return has_gigaam_model_files(Path(s.gigaam_model_dir) if s.gigaam_model_dir else None)
@@ -192,11 +201,13 @@ class ASRManager:
                 device=s.asr_device,
             )
         if provider_id == "sherpa_onnx":
-            return SherpaOnnxProvider(
+            prov = SherpaOnnxProvider(
                 parakeet_dir=Path(s.sherpa_parakeet_dir) if s.sherpa_parakeet_dir else None,
                 whisper_dir=Path(s.sherpa_whisper_dir) if s.sherpa_whisper_dir else None,
                 num_threads=s.asr_threads if s.asr_threads > 0 else None,
             )
+            prov.set_hotwords(self._hotwords)
+            return prov
         if provider_id == "whisper_cpp":
             backend = "cpu" if s.asr_device == "cpu" else "vulkan"
             return WhisperCppProvider(

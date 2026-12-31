@@ -29,6 +29,7 @@ from ..config import (
     save_presets,
     save_settings,
 )
+from ..dictionary import hotwords_from_rules
 from ..hotkey import GlobalHotkeyManager
 from ..live_preview import LivePreviewWorker, is_preview_fresh_enough
 from ..llm_server import LLMServerManager, ServerStatus
@@ -158,6 +159,7 @@ class VoiceBridgeController:
         self._apply_hotkey()
         self._startup_check_server()
         self._sync_local_api(self.settings)
+        self._sync_asr_hotwords()
         if not has_any_asr_model(self.settings):
             QTimer.singleShot(450, lambda: self.open_model_manager(first_run=True))
         else:
@@ -617,6 +619,7 @@ class VoiceBridgeController:
         self.app.setStyleSheet(build_qss(s.theme, s.color_scheme))
         self.llm.update_settings(s)
         self.asr.update_settings(s)
+        self._sync_asr_hotwords()
         self.window.set_server_backend_label(self.llm.backend_label())
         self.window.set_asr_capabilities(self.asr.supports_forced_language())
         self.window.sync_settings(s)
@@ -629,6 +632,10 @@ class VoiceBridgeController:
         else:
             self.overlay.hide()
         self.check_server_async()
+
+    def _sync_asr_hotwords(self) -> None:
+        hw = hotwords_from_rules(self.rules) if self.settings.asr_hotwords_enabled else ""
+        self.asr.set_hotwords(hw)
 
     def _sync_local_api(self, s: AppSettings) -> None:
         if self.local_api is not None:
@@ -665,6 +672,7 @@ class VoiceBridgeController:
         self.rules = rules
         save_dictionary(rules)
         self.window.sync_dictionary(rules)
+        self._sync_asr_hotwords()
 
     def _rerun_history_async(self, entry_id: int, preset_id: str, save_as_new: bool = False) -> None:
         entry = self.history.get(entry_id)

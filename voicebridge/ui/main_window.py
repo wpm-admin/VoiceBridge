@@ -1527,6 +1527,11 @@ class MainWindow(QMainWindow):
         self.st_asr_device.addItem("CPU (0 VRAM, рекомендуется)", "cpu")
         self.st_asr_device.addItem("Vulkan (GPU для whisper.cpp)", "vulkan")
         self.st_asr_device.addItem("CUDA (GPU для parakeet.dll)", "cuda")
+        self.st_asr_hotwords = QCheckBox("Бустинг терминов словаря в Parakeet (hotwords, медленнее)")
+        self.st_asr_hotwords.setToolTip(
+            "Подаёт правильные написания из словаря как hotwords в Parakeet (beam search). "
+            "Только для Parakeet; по умолчанию выключено."
+        )
         self.st_gigaam_model = QComboBox()
         self.st_gigaam_model.setEditable(True)
         self.st_gigaam_model.addItems(["gigaam-v4-e2e-rnnt", "gigaam-v4-e2e-ctc", "gigaam-v3-e2e-rnnt"])
@@ -1543,6 +1548,7 @@ class MainWindow(QMainWindow):
         af.addRow("Активная модель:", self.st_asr_route_hint)
         af.addRow("", asr_actions_row)
         af.addRow("Устройство ASR:", self.st_asr_device)
+        af.addRow("", self.st_asr_hotwords)
         af.addRow("GigaAM модель:", self.st_gigaam_model)
         af.addRow("GigaAM папка:", self.st_gigaam_dir)
         af.addRow("sherpa Parakeet папка:", self.st_sherpa_parakeet)
@@ -1980,6 +1986,7 @@ class MainWindow(QMainWindow):
             asr_provider=str(self.st_asr_provider.currentData() or "auto"),
             asr_auto_default=str(self.st_asr_auto_default.currentData() or "parakeet"),
             asr_device=str(self.st_asr_device.currentData() or "cpu"),
+            asr_hotwords_enabled=self.st_asr_hotwords.isChecked(),
             gigaam_model_dir=self.st_gigaam_dir.text().strip(),
             gigaam_model_name=self.st_gigaam_model.currentText().strip() or "gigaam-v4-e2e-rnnt",
             gigaam_quantization=self._settings.gigaam_quantization,
@@ -2147,6 +2154,7 @@ class MainWindow(QMainWindow):
         )
         di = self.st_asr_device.findData(s.asr_device)
         self.st_asr_device.setCurrentIndex(max(0, di))
+        self.st_asr_hotwords.setChecked(bool(getattr(s, "asr_hotwords_enabled", False)))
         if self.st_gigaam_model.findText(s.gigaam_model_name) < 0 and s.gigaam_model_name:
             self.st_gigaam_model.addItem(s.gigaam_model_name)
         self.st_gigaam_model.setCurrentText(s.gigaam_model_name or "gigaam-v4-e2e-rnnt")
@@ -2715,6 +2723,7 @@ class MainWindow(QMainWindow):
             asr_provider=str(self.st_asr_provider.currentData() or "auto"),
             asr_auto_default=str(self.st_asr_auto_default.currentData() or "parakeet"),
             asr_device=str(self.st_asr_device.currentData() or "cpu"),
+            asr_hotwords_enabled=self.st_asr_hotwords.isChecked(),
             gigaam_model_dir=self.st_gigaam_dir.text().strip(),
             gigaam_model_name=self.st_gigaam_model.currentText().strip() or "gigaam-v4-e2e-rnnt",
             gigaam_quantization=self._settings.gigaam_quantization,

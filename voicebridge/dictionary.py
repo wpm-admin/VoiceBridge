@@ -51,6 +51,28 @@ def dictionary_prompt_hint(rules: list[DictionaryRule], max_items: int = 40) -> 
     return "Preferred terms/dictionary (apply if relevant):\n" + "\n".join(lines)
 
 
+def hotwords_from_rules(rules: list[DictionaryRule], max_terms: int = 256) -> str:
+    """Build a sherpa-onnx hotwords string from dictionary target terms.
+
+    Boosts the canonical `replace_with` spellings so ASR recognizes them better.
+    Multi-word terms use '/' between words (sherpa phrase convention); terms are
+    space-separated, deduplicated case-insensitively and capped.
+    """
+    terms: list[str] = []
+    seen: set[str] = set()
+    for rule in rules:
+        if not rule.enabled:
+            continue
+        term = rule.replace_with.strip()
+        if not term or term.lower() in seen:
+            continue
+        seen.add(term.lower())
+        terms.append("/".join(term.split()))
+        if len(terms) >= max_terms:
+            break
+    return " ".join(terms)
+
+
 def export_dictionary_json(rules: list[DictionaryRule], path: Path) -> None:
     path.write_text(
         json.dumps([asdict(r) for r in rules], ensure_ascii=False, indent=2),

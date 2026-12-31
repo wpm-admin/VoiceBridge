@@ -42,6 +42,17 @@ class SherpaOnnxProvider:
         self._parakeet = None
         self._whisper = None
         self._whisper_lang = ""
+        self._parakeet_hotwords = None
+        self._hotwords_str = ""
+
+    def set_hotwords(self, hotwords: str) -> None:
+        """Set boosted terms for Parakeet (empty disables). Rebuilds the beam recognizer lazily."""
+        hw = (hotwords or "").strip()
+        if hw == self._hotwords_str:
+            return
+        self._hotwords_str = hw
+        with self._lock:
+            self._parakeet_hotwords = None
 
     @property
     def supports_forced_language(self) -> bool:
@@ -117,6 +128,37 @@ class SherpaOnnxProvider:
         )
         return self._parakeet
 
+    def _load_parakeet_hotwords(self):
+        """Separate beam-search recognizer for hotword biasing; keeps the fast greedy path intact."""
+        if self._parakeet_hotwords is not None:
+            return self._parakeet_hotwords
+        assert self.parakeet_dir is not None
+        bpe = self.parakeet_dir / "bpe.vocab"
+        if not bpe.exists():
+            return None
+        sherpa = self._import_sherpa()
+        enc = _find_onnx(self.parakeet_dir, "encoder")
+        dec = _find_onnx(self.parakeet_dir, "decoder")
+        joi = _find_onnx(self.parakeet_dir, "joiner")
+        tok = self.parakeet_dir / "tokens.txt"
+        factory = getattr(sherpa.OfflineRecognizer, "from_transducer", None) or getattr(
+            sherpa.OfflineRecognizer, "from_nemo_transducer"
+        )
+        self._parakeet_hotwords = factory(
+            encoder=str(enc),
+            decoder=str(dec),
+            joiner=str(joi),
+            tokens=str(tok),
+            model_type="nemo_transducer",
+            provider="cpu",
+            num_threads=self.num_threads,
+            decoding_method="modified_beam_search",
+            modeling_unit="bpe",
+            bpe_vocab=str(bpe),
+            hotwords_score=2.0,
+        )
+        return self._parakeet_hotwords
+
     def _load_whisper(self, language: str):
         assert self.whisper_dir is not None
         lang = "" if language == "auto" else language
@@ -172,12 +214,15 @@ class SherpaOnnxProvider:
 
         kind = self.select_engine_kind(language)
         with self._lock:
-            recognizer = (
-                self._load_parakeet()
-                if kind == "parakeet"
-                else self._load_whisper(language)
-            )
-            stream = recognizer.create_stream()
+            hotwords_active = kind == "parakeet" and bool(self._hotwords_str)
+            if kind == "parakeet":
+                recognizer = (
+                    self._load_parakeet_hotwords() if hotwords_active else None
+                ) or self._load_parakeet()
+            else:
+                recognizer = self._load_whisper(language)
+            use_hotwords = hotwords_active and recognizer is self._parakeet_hotwords
+            stream = recognizer.create_stream(self._hotwords_str if use_hotwords else None)
             stream.accept_waveform(int(sample_rate), arr)
             decode_stream = getattr(recognizer, "decode_stream", None)
             if callable(decode_stream):
@@ -214,6 +259,7 @@ class SherpaOnnxProvider:
     def close(self) -> None:
         with self._lock:
             self._parakeet = None
+            self._parakeet_hotwords = None
             self._whisper = None
             self._whisper_lang = ""
 

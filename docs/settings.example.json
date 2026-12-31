@@ -24,6 +24,7 @@
   "sherpa_parakeet_dir": "models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
   "sherpa_whisper_dir": "models/sherpa-onnx-whisper-turbo",
   "asr_threads": 0,
+  "asr_hotwords_enabled": false,
   "whisper_cli_exe": "bin/whisper-cpp/whisper-cli.exe",
   "whisper_model_path": "models/ggml-large-v3-turbo-q5_0.bin",
   "mpv_path": "",
