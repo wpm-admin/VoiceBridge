@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QDialog,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -969,6 +970,16 @@ class MainWindow(QMainWindow):
         self.hist_meta_lbl.setObjectName("MutedText")
         self.hist_meta_lbl.setWordWrap(True)
         d_top.addWidget(self.hist_meta_lbl, 1)
+
+        self.btn_hist_original = QPushButton("Посмотреть оригинал")
+        self.btn_hist_original.setObjectName("GhostBtn")
+        self.btn_hist_original.setEnabled(False)
+        self.btn_hist_original.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_hist_original.setToolTip(
+            "Исходное распознавание до очистки, словаря и перевода."
+        )
+        self.btn_hist_original.clicked.connect(self._show_history_original)
+        d_top.addWidget(self.btn_hist_original)
 
         self.hist_rerun_combo = QComboBox()
         self.hist_rerun_combo.setMinimumWidth(160)
@@ -2228,6 +2239,7 @@ class MainWindow(QMainWindow):
                 "Ничего не найдено по запросу." if q else "История пока пуста."
             )
             self.btn_hist_rerun.setEnabled(False)
+            self.btn_hist_original.setEnabled(False)
             self.btn_copy_hist_raw.setEnabled(False)
             self.btn_copy_hist_final.setEnabled(False)
 
@@ -2240,6 +2252,7 @@ class MainWindow(QMainWindow):
             self._hist_raw_box.setVisible(False)
             self.hist_meta_lbl.setText("Выберите запись в списке (двойной клик — копировать).")
             self.btn_hist_rerun.setEnabled(False)
+            self.btn_hist_original.setEnabled(False)
             self.btn_copy_hist_raw.setEnabled(False)
             self.btn_copy_hist_final.setEnabled(False)
             return
@@ -2268,6 +2281,7 @@ class MainWindow(QMainWindow):
                     meta_parts.append(f"LLM: {e.llm_model}")
                 self.hist_meta_lbl.setText("  ·  ".join(meta_parts))
                 self.btn_hist_rerun.setEnabled(True)
+                self.btn_hist_original.setEnabled(bool(e.raw_text.strip()))
                 self.btn_copy_hist_raw.setEnabled(bool(e.raw_text.strip()))
                 self.btn_copy_hist_final.setEnabled(bool(e.final_text.strip()))
                 break
@@ -2283,6 +2297,55 @@ class MainWindow(QMainWindow):
                 if text:
                     self.copy_text_requested.emit(text)
                 break
+
+    def _show_history_original(self) -> None:
+        if self._selected_entry_id is None:
+            return
+        entry = next(
+            (e for e in self._history_entries if e.id == self._selected_entry_id), None
+        )
+        if entry is None or not entry.raw_text.strip():
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Оригинал записи")
+        dlg.setModal(True)
+        dlg.resize(640, 420)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+
+        ts = entry.created_at
+        try:
+            ts = datetime.fromisoformat(entry.created_at).astimezone().strftime("%d.%m.%Y %H:%M:%S")
+        except Exception:
+            pass
+        meta = QLabel(f"{ts}  ·  {entry.preset_name}  ·  исходное распознавание без очистки и перевода")
+        meta.setObjectName("MutedText")
+        meta.setWordWrap(True)
+        lay.addWidget(meta)
+
+        view = QPlainTextEdit()
+        view.setObjectName("DocViewMuted")
+        view.setFrameShape(QFrame.Shape.NoFrame)
+        view.setReadOnly(True)
+        view.setPlainText(entry.raw_text)
+        lay.addWidget(view, 1)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        btn_copy = QPushButton("Копировать")
+        btn_copy.setObjectName("GhostBtn")
+        btn_copy.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_copy.clicked.connect(lambda: self.copy_text_requested.emit(view.toPlainText()))
+        btn_close = QPushButton("Закрыть")
+        btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_close.clicked.connect(dlg.accept)
+        btn_row.addWidget(btn_copy)
+        btn_row.addWidget(btn_close)
+        lay.addLayout(btn_row)
+
+        apply_windows_titlebar_theme(dlg, self._theme, self._color_scheme)
+        dlg.exec()
 
     def _rerun_selected_history(self) -> None:
         if self._selected_entry_id is None:

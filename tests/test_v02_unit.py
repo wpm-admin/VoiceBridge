@@ -896,6 +896,59 @@ class TestThemeQss(unittest.TestCase):
             win.allow_real_close()
             win.close()
 
+    def test_history_original_button_shows_raw_text_even_when_unchanged(self) -> None:
+        import os
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication, QDialog, QPlainTextEdit, QPushButton
+
+        from voicebridge.config import AppSettings, default_presets
+        from voicebridge.storage import HistoryEntry
+        from voicebridge.ui.main_window import MainWindow
+
+        QApplication.instance() or QApplication([])
+        win = MainWindow(AppSettings(), default_presets(), [])
+        try:
+            self.assertFalse(win.btn_hist_original.isEnabled())
+            entry = HistoryEntry(
+                id=1,
+                created_at="2026-12-31T10:00:00+00:00",
+                raw_text="ну это проверка оригинала",
+                dict_text="ну это проверка оригинала",
+                final_text="ну это проверка оригинала",
+                source_lang="ru",
+                target_lang="",
+                preset_id="raw",
+                preset_name="Raw",
+                asr_model="gigaam",
+                llm_model="",
+                duration_sec=1.0,
+            )
+            win.sync_history([entry])
+            # raw == final: the inline raw box stays hidden, but the button must work
+            self.assertTrue(win._hist_raw_box.isHidden())
+            self.assertTrue(win.btn_hist_original.isEnabled())
+
+            with patch.object(QDialog, "exec", return_value=0):
+                win.btn_hist_original.click()
+            dlg = win.findChild(QDialog)
+            assert dlg is not None
+            view = dlg.findChild(QPlainTextEdit)
+            assert view is not None
+            self.assertEqual(view.toPlainText(), entry.raw_text)
+
+            copied: list[str] = []
+            win.copy_text_requested.connect(copied.append)
+            btn_copy = next(
+                b for b in dlg.findChildren(QPushButton) if b.text() == "Копировать"
+            )
+            btn_copy.click()
+            self.assertEqual(copied, [entry.raw_text])
+            dlg.close()
+        finally:
+            win.allow_real_close()
+            win.close()
+
 
 if __name__ == "__main__":
     unittest.main()
