@@ -33,6 +33,8 @@
   "cleanup_enabled": true,
   "cleanup_level": "standard",
   "cleanup_custom_words": "",
+  "spoken_punctuation_enabled": false,
+  "spoken_punctuation_prefix": "знак",
   "theme": "dark",
   "color_scheme": "orange",
   "nav_layout": "auto",

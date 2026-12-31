@@ -11,6 +11,7 @@ from .asr.base import ASRResult
 from .config import DictionaryRule, ModeConfig
 from .dictionary import apply_dictionary
 from .live_preview import is_preview_fresh_enough, should_refresh_preview
+from .spoken_punctuation import apply_spoken_punctuation
 from .text_processor import TextProcessor
 from .vad_chunker import AudioChunk, VadChunker
 
@@ -268,6 +269,12 @@ class ChunkedStreamSession:
                 break
             seq, raw_chunk = item
             try:
+                raw_chunk = apply_spoken_punctuation(
+                    raw_chunk,
+                    language=self._mode.source_lang,
+                    enabled=self._mode.spoken_punctuation_enabled,
+                    prefix=self._mode.spoken_punctuation_prefix,
+                )
                 dict_chunk, hits = (
                     apply_dictionary(raw_chunk, self._rules)
                     if self._mode.use_dictionary
@@ -369,6 +376,12 @@ class ChunkedStreamSession:
             # + 0 ms regex cleanup on the joined or fully re-decoded text so cross-pause
             # matches also work.
             if raw_text and not self._mode.translate_enabled and not llm_model:
+                raw_text = apply_spoken_punctuation(
+                    raw_text,
+                    language=self._mode.source_lang,
+                    enabled=self._mode.spoken_punctuation_enabled,
+                    prefix=self._mode.spoken_punctuation_prefix,
+                )
                 dict_text, dict_hits = (
                     apply_dictionary(raw_text, self._rules)
                     if self._mode.use_dictionary

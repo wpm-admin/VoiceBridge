@@ -9,6 +9,7 @@ from .config import DictionaryRule, ModeConfig, Preset
 from .dictionary import apply_dictionary
 from .llm_server import LLMServerManager
 from .logging_utils import append_log_line
+from .spoken_punctuation import apply_spoken_punctuation
 from .storage import HistoryEntry, HistoryStore
 from .stream_pipeline import StreamResult
 from .text_processor import LocalLlamaProcessor, TextProcessor
@@ -83,6 +84,13 @@ class DictationPipeline:
             duration_sec = asr_res.duration_sec
         if not raw_text:
             raise ValueError("Речь не распознана (пустая запись)")
+
+        raw_text = apply_spoken_punctuation(
+            raw_text,
+            language=mode.source_lang,
+            enabled=mode.spoken_punctuation_enabled,
+            prefix=mode.spoken_punctuation_prefix,
+        )
 
         dict_text, hits = (
             apply_dictionary(raw_text, rules) if mode.use_dictionary else (raw_text, 0)

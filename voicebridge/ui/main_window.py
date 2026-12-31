@@ -54,6 +54,7 @@ from ..config import (
 from ..dictionary import apply_dictionary, export_dictionary_json, import_dictionary_json
 from ..hotkey import HotkeyCaptureSession
 from ..llm_server import ServerStatus
+from ..spoken_punctuation import apply_spoken_punctuation
 from ..storage import HistoryEntry
 from ..text_cleanup import clean_fillers
 from ..text_processor import detect_model_kind
@@ -1456,6 +1457,13 @@ class MainWindow(QMainWindow):
         self.st_cleanup_level.addItem("Сильная (+ слова-паразиты: в общем, короче, типа…)", "aggressive")
         self.st_cleanup_custom = QLineEdit()
         self.st_cleanup_custom.setPlaceholderText("Свои слова-паразиты через запятую (опционально): ну вот, как бы")
+        self.st_spoken_punct = QCheckBox("Заменять произнесённые знаки («знак запятая» → ,)")
+        self.st_spoken_punct.setToolTip(
+            "Срабатывает только с префиксом ниже, чтобы обычные слова в диктовке не заменялись."
+        )
+        self.st_spoken_prefix = QLineEdit()
+        self.st_spoken_prefix.setPlaceholderText("знак")
+        self.st_spoken_prefix.setMaximumWidth(160)
         self.cleanup_test_in = QLineEdit()
         self.cleanup_test_in.setPlaceholderText("Проверка: Ээ, организовать, организовать работу на 10 mm, т.е. быстро")
         self.cleanup_test_out = QLabel("—")
@@ -1463,10 +1471,14 @@ class MainWindow(QMainWindow):
         self.cleanup_test_out.setObjectName("SecondaryText")
         self.st_cleanup_level.currentIndexChanged.connect(self._update_cleanup_preview)
         self.st_cleanup_custom.textChanged.connect(self._update_cleanup_preview)
+        self.st_spoken_punct.toggled.connect(self._update_cleanup_preview)
+        self.st_spoken_prefix.textChanged.connect(self._update_cleanup_preview)
         self.cleanup_test_in.textChanged.connect(self._update_cleanup_preview)
 
         cf.addRow("Уровень очистки:", self.st_cleanup_level)
         cf.addRow("Свои паразиты:", self.st_cleanup_custom)
+        cf.addRow("Голосовая пунктуация:", self.st_spoken_punct)
+        cf.addRow("Префикс знаков:", self.st_spoken_prefix)
         cf.addRow("Проверить фразу:", self.cleanup_test_in)
         cf.addRow("Результат:", self.cleanup_test_out)
         lay.addWidget(cl_card)
@@ -2120,6 +2132,8 @@ class MainWindow(QMainWindow):
             max(0, self.st_cleanup_level.findData(getattr(s, "cleanup_level", "standard")))
         )
         self.st_cleanup_custom.setText(getattr(s, "cleanup_custom_words", ""))
+        self.st_spoken_punct.setChecked(bool(getattr(s, "spoken_punctuation_enabled", False)))
+        self.st_spoken_prefix.setText(getattr(s, "spoken_punctuation_prefix", "знак"))
         self._update_cleanup_preview()
         self.apply_theme(s.theme, getattr(s, "color_scheme", "orange"))
         self.set_nav_layout(getattr(s, "nav_layout", "auto"))
@@ -2510,9 +2524,16 @@ class MainWindow(QMainWindow):
         if not sample.strip():
             self.cleanup_test_out.setText("—")
             return
+        lang = str(self.mode_src_combo.currentData() or self._settings.source_lang or "auto")
+        sample = apply_spoken_punctuation(
+            sample,
+            language=lang,
+            enabled=self.st_spoken_punct.isChecked(),
+            prefix=self.st_spoken_prefix.text().strip() or "знак",
+        )
         res = clean_fillers(
             sample,
-            language=str(self.mode_src_combo.currentData() or self._settings.source_lang or "auto"),
+            language=lang,
             level=str(self.st_cleanup_level.currentData() or "standard"),
             custom_fillers=self.st_cleanup_custom.text(),
         )
@@ -2673,6 +2694,8 @@ class MainWindow(QMainWindow):
             cleanup_enabled=self.mode_cleanup_chk.isChecked(),
             cleanup_level=str(self.st_cleanup_level.currentData() or "standard"),
             cleanup_custom_words=self.st_cleanup_custom.text().strip(),
+            spoken_punctuation_enabled=self.st_spoken_punct.isChecked(),
+            spoken_punctuation_prefix=self.st_spoken_prefix.text().strip() or "знак",
             theme=str(self.st_theme.currentData() or self._theme),
             color_scheme=normalize_color_scheme(str(self.st_color_scheme.currentData() or self._color_scheme)),
             nav_layout=str(self.st_nav_layout.currentData() or self._nav_layout),

@@ -950,5 +950,100 @@ class TestThemeQss(unittest.TestCase):
             win.close()
 
 
+class TestSpokenPunctuation(unittest.TestCase):
+    def test_ru_phrases_with_prefix_and_spacing(self) -> None:
+        from voicebridge.spoken_punctuation import apply_spoken_punctuation
+
+        kw = {"language": "ru", "enabled": True, "prefix": "знак"}
+        self.assertEqual(
+            apply_spoken_punctuation("привет знак запятая как дела знак вопросительный знак", **kw),
+            "привет, как дела?",
+        )
+        self.assertEqual(
+            apply_spoken_punctuation("первое знак точка с запятой второе", **kw),
+            "первое; второе",
+        )
+        self.assertEqual(
+            apply_spoken_punctuation("слово знак тире слово", **kw),
+            "слово — слово",
+        )
+        self.assertEqual(
+            apply_spoken_punctuation("кое знак дефис как", **kw),
+            "кое-как",
+        )
+        self.assertEqual(
+            apply_spoken_punctuation("он сказал знак кавычки привет знак кавычки", **kw),
+            'он сказал "привет"',
+        )
+        self.assertEqual(
+            apply_spoken_punctuation("первая знак новая строка вторая знак новый абзац третья", **kw),
+            "первая\nвторая\n\nтретья",
+        )
+
+    def test_prefix_guard_disabled_and_empty_prefix(self) -> None:
+        from voicebridge.spoken_punctuation import apply_spoken_punctuation
+
+        text = "запятая и точка обычные слова"
+        self.assertEqual(
+            apply_spoken_punctuation(text, language="ru", enabled=True, prefix="знак"), text
+        )
+        self.assertEqual(
+            apply_spoken_punctuation(text, language="ru", enabled=False, prefix="знак"), text
+        )
+        self.assertEqual(
+            apply_spoken_punctuation("привет запятая как дела", language="ru", enabled=True, prefix=""),
+            "привет, как дела",
+        )
+
+    def test_case_insensitive_idempotent_and_en(self) -> None:
+        from voicebridge.spoken_punctuation import apply_spoken_punctuation
+
+        once = apply_spoken_punctuation(
+            "привет Знак Запятая мир", language="ru", enabled=True, prefix="знак"
+        )
+        self.assertEqual(once, "привет, мир")
+        self.assertEqual(
+            apply_spoken_punctuation(once, language="ru", enabled=True, prefix="знак"), once
+        )
+        self.assertEqual(
+            apply_spoken_punctuation(
+                "hello symbol comma how are you symbol question mark",
+                language="en",
+                enabled=True,
+                prefix="symbol",
+            ),
+            "hello, how are you?",
+        )
+
+    def test_pipeline_applies_spoken_punctuation_before_cleanup(self) -> None:
+        from voicebridge.config import ModeConfig
+        from voicebridge.pipeline import DictationPipeline
+        from voicebridge.storage import HistoryStore
+        from voicebridge.text_processor import RegexCleanupProcessor
+
+        class _StubASR:
+            def transcribe_wav(self, wav_path, language: str = "auto") -> ASRResult:
+                return ASRResult(
+                    text="ээ привет знак запятая как дела знак вопросительный знак",
+                    language=language,
+                    model_name="stub",
+                    duration_sec=1.0,
+                )
+
+        with tempfile.TemporaryDirectory() as td:
+            store = HistoryStore(Path(td) / "h.db")
+            pipe = DictationPipeline(
+                _StubASR(), None, store, processor=RegexCleanupProcessor(), timing_log=False
+            )
+            mode = ModeConfig(
+                source_lang="ru",
+                translate_enabled=False,
+                cleanup_enabled=True,
+                spoken_punctuation_enabled=True,
+            )
+            res = pipe.process_mode_wav(Path(td) / "x.wav", mode, [])
+            self.assertEqual(res.entry.final_text, "Привет, как дела?")
+
+
 if __name__ == "__main__":
     unittest.main()
