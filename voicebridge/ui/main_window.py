@@ -1626,6 +1626,29 @@ class MainWindow(QMainWindow):
         lf.addRow("", self.st_local_only)
         lay.addWidget(llm_card)
 
+        lbl_api = QLabel("Локальный Bridge API")
+        lbl_api.setObjectName("SubLabel")
+        lay.addWidget(lbl_api)
+        api_card = QFrame()
+        api_card.setObjectName("Card")
+        af = QFormLayout(api_card)
+        af.setContentsMargins(18, 14, 18, 14)
+        af.setSpacing(10)
+        self.st_local_api_enabled = QCheckBox(
+            "Включить локальный API для приложений и агентов (только 127.0.0.1)"
+        )
+        self.st_local_api_enabled.setToolTip(
+            "OpenAI-совместимый POST /v1/audio/transcriptions, /v1/postprocess, "
+            "GET /v1/history и словарь. Браузерные запросы (Origin) отклоняются."
+        )
+        self.st_local_api_port = QSpinBox()
+        self.st_local_api_port.setRange(1024, 65535)
+        self.st_local_api_port.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.st_local_api_port.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        af.addRow("", self.st_local_api_enabled)
+        af.addRow("Порт API:", self.st_local_api_port)
+        lay.addWidget(api_card)
+
         btn_save = QPushButton("Сохранить настройки")
         btn_save.setObjectName("PrimaryBtn")
         btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1654,6 +1677,7 @@ class MainWindow(QMainWindow):
             self.st_nav_layout,
             self.st_cleanup_level,
             self.st_text_style,
+            self.st_local_api_port,
             self.st_mic,
             self.st_paste_delay,
         ):
@@ -2115,6 +2139,8 @@ class MainWindow(QMainWindow):
         self.st_llm_ctx.setValue(s.llm_context)
         self.st_llm_autostart.setChecked(s.llm_auto_start)
         self.st_local_only.setChecked(s.local_only)
+        self.st_local_api_enabled.setChecked(bool(getattr(s, "local_api_enabled", False)))
+        self.st_local_api_port.setValue(int(getattr(s, "local_api_port", 18090)))
         self.st_asr_provider.setCurrentIndex(max(0, self.st_asr_provider.findData(s.asr_provider)))
         self.st_asr_auto_default.setCurrentIndex(
             max(0, self.st_asr_auto_default.findData(s.asr_auto_default))
@@ -2684,6 +2710,8 @@ class MainWindow(QMainWindow):
             llm_context=int(self.st_llm_ctx.value()),
             llm_auto_start=self.st_llm_autostart.isChecked(),
             local_only=self.st_local_only.isChecked(),
+            local_api_enabled=self.st_local_api_enabled.isChecked(),
+            local_api_port=int(self.st_local_api_port.value()),
             asr_provider=str(self.st_asr_provider.currentData() or "auto"),
             asr_auto_default=str(self.st_asr_auto_default.currentData() or "parakeet"),
             asr_device=str(self.st_asr_device.currentData() or "cpu"),

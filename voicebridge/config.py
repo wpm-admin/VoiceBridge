@@ -184,6 +184,10 @@ class AppSettings:
     mic_device: int | None = None
     mic_device_name: str = ""
 
+    # Local Bridge API (loopback-only, opt-in)
+    local_api_enabled: bool = False
+    local_api_port: int = 18090
+
     @property
     def llm_base_url(self) -> str:
         return f"http://{self.llm_host}:{self.llm_port}/v1"

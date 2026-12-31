@@ -32,6 +32,7 @@ from ..config import (
 from ..hotkey import GlobalHotkeyManager
 from ..live_preview import LivePreviewWorker, is_preview_fresh_enough
 from ..llm_server import LLMServerManager, ServerStatus
+from ..local_api import LocalAPIServer
 from ..logging_utils import append_error_trace
 from ..model_downloader import apply_downloaded_models_to_settings, has_any_asr_model
 from ..pipeline import DictationPipeline
@@ -113,6 +114,7 @@ class VoiceBridgeController:
         self.mic_crash = CrashTracker(DATA_DIR / "mic_crash.json", threshold=2)
         self.mic_log = LogDedup()
         self.pipeline = DictationPipeline(self.asr, self.llm, self.history)
+        self.local_api: LocalAPIServer | None = None
         self.bridge = _Bridge()
         self._busy_dictation = False
         self._busy_files = False
@@ -155,6 +157,7 @@ class VoiceBridgeController:
 
         self._apply_hotkey()
         self._startup_check_server()
+        self._sync_local_api(self.settings)
         if not has_any_asr_model(self.settings):
             QTimer.singleShot(450, lambda: self.open_model_manager(first_run=True))
         else:
@@ -619,12 +622,36 @@ class VoiceBridgeController:
         self.window.sync_settings(s)
         self.overlay.apply_theme(s.theme, s.color_scheme)
         self.overlay.set_mode(s.current_mode())
+        self._sync_local_api(s)
         self._apply_hotkey()
         if s.show_overlay:
             self.overlay.show()
         else:
             self.overlay.hide()
         self.check_server_async()
+
+    def _sync_local_api(self, s: AppSettings) -> None:
+        if self.local_api is not None:
+            self.local_api.stop()
+        self.local_api = None
+        if not s.local_api_enabled:
+            return
+        self.local_api = LocalAPIServer(
+            asr=self.asr,
+            processor=self.pipeline.processor,
+            history=self.history,
+            get_rules=lambda: self.rules,
+            set_rules=self._on_dictionary_saved,
+            port=s.local_api_port,
+        )
+        try:
+            self.local_api.start()
+        except OSError as exc:
+            append_error_trace("local_api", exc)
+            self.local_api = None
+            self.bridge.dictation_state.emit(
+                "error", f"Локальный API не запущен: порт {s.local_api_port} занят."
+            )
 
     def _on_presets_saved(self, presets: list[Preset]) -> None:
         self.presets = presets
@@ -755,6 +782,9 @@ class VoiceBridgeController:
                 self._stream_session = None
                 _safe(ss.cleanup)
             _safe(self.hotkey.stop)
+            local_api = getattr(self, "local_api", None)
+            if local_api is not None:
+                _safe(local_api.stop)
             if self.mic_tester.is_running:
                 _safe(self.mic_tester.stop)
             if self.recorder.is_recording:
