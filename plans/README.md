@@ -15,7 +15,7 @@
 
 | Порядок | Тип | Задача | Статус |
 |---|---|---|---|
-| **1** | `feat` | Локальный Bridge API — [feat-local-bridge-api.md](feat-local-bridge-api.md) | `in-progress` |
+| **1** | `feat` | Бустинг терминов Parakeet (hotwords) | `queued` |
 
 ## Шаблон плана (копировать в новый файл)
 
