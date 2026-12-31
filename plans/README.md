@@ -15,7 +15,7 @@
 
 | Порядок | Тип | Задача | Статус |
 |---|---|---|---|
-| **1** | `feat` | Бустинг терминов Parakeet (hotwords) | `queued` |
+| **1** | `feat` | Бустинг терминов Parakeet — [feat-parakeet-hotwords.md](feat-parakeet-hotwords.md) | `in-progress` |
 
 ## Шаблон плана (копировать в новый файл)
 
