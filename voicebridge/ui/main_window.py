@@ -56,7 +56,7 @@ from ..hotkey import HotkeyCaptureSession
 from ..llm_server import ServerStatus
 from ..spoken_punctuation import apply_spoken_punctuation
 from ..storage import HistoryEntry
-from ..text_cleanup import clean_fillers
+from ..text_cleanup import apply_text_style, clean_fillers
 from ..text_processor import detect_model_kind
 from .icons import make_icon
 from .theme import (
@@ -1464,6 +1464,10 @@ class MainWindow(QMainWindow):
         self.st_spoken_prefix = QLineEdit()
         self.st_spoken_prefix.setPlaceholderText("знак")
         self.st_spoken_prefix.setMaximumWidth(160)
+        self.st_text_style = QComboBox()
+        self.st_text_style.addItem("Обычный (как продиктовано)", "formal")
+        self.st_text_style.addItem("Чат (без точки в конце)", "casual")
+        self.st_text_style.addItem("Чат-минимализм (строчные, без пунктуации)", "very_casual")
         self.cleanup_test_in = QLineEdit()
         self.cleanup_test_in.setPlaceholderText("Проверка: Ээ, организовать, организовать работу на 10 mm, т.е. быстро")
         self.cleanup_test_out = QLabel("—")
@@ -1473,12 +1477,14 @@ class MainWindow(QMainWindow):
         self.st_cleanup_custom.textChanged.connect(self._update_cleanup_preview)
         self.st_spoken_punct.toggled.connect(self._update_cleanup_preview)
         self.st_spoken_prefix.textChanged.connect(self._update_cleanup_preview)
+        self.st_text_style.currentIndexChanged.connect(self._update_cleanup_preview)
         self.cleanup_test_in.textChanged.connect(self._update_cleanup_preview)
 
         cf.addRow("Уровень очистки:", self.st_cleanup_level)
         cf.addRow("Свои паразиты:", self.st_cleanup_custom)
         cf.addRow("Голосовая пунктуация:", self.st_spoken_punct)
         cf.addRow("Префикс знаков:", self.st_spoken_prefix)
+        cf.addRow("Стиль текста:", self.st_text_style)
         cf.addRow("Проверить фразу:", self.cleanup_test_in)
         cf.addRow("Результат:", self.cleanup_test_out)
         lay.addWidget(cl_card)
@@ -1647,6 +1653,7 @@ class MainWindow(QMainWindow):
             self.st_color_scheme,
             self.st_nav_layout,
             self.st_cleanup_level,
+            self.st_text_style,
             self.st_mic,
             self.st_paste_delay,
         ):
@@ -2134,6 +2141,9 @@ class MainWindow(QMainWindow):
         self.st_cleanup_custom.setText(getattr(s, "cleanup_custom_words", ""))
         self.st_spoken_punct.setChecked(bool(getattr(s, "spoken_punctuation_enabled", False)))
         self.st_spoken_prefix.setText(getattr(s, "spoken_punctuation_prefix", "знак"))
+        self.st_text_style.setCurrentIndex(
+            max(0, self.st_text_style.findData(getattr(s, "text_style", "formal")))
+        )
         self._update_cleanup_preview()
         self.apply_theme(s.theme, getattr(s, "color_scheme", "orange"))
         self.set_nav_layout(getattr(s, "nav_layout", "auto"))
@@ -2537,6 +2547,7 @@ class MainWindow(QMainWindow):
             level=str(self.st_cleanup_level.currentData() or "standard"),
             custom_fillers=self.st_cleanup_custom.text(),
         )
+        res = apply_text_style(res, str(self.st_text_style.currentData() or "formal"))
         self.cleanup_test_out.setText(res)
 
     def _browse_llm_model(self) -> None:
@@ -2696,6 +2707,7 @@ class MainWindow(QMainWindow):
             cleanup_custom_words=self.st_cleanup_custom.text().strip(),
             spoken_punctuation_enabled=self.st_spoken_punct.isChecked(),
             spoken_punctuation_prefix=self.st_spoken_prefix.text().strip() or "знак",
+            text_style=str(self.st_text_style.currentData() or "formal"),
             theme=str(self.st_theme.currentData() or self._theme),
             color_scheme=normalize_color_scheme(str(self.st_color_scheme.currentData() or self._color_scheme)),
             nav_layout=str(self.st_nav_layout.currentData() or self._nav_layout),

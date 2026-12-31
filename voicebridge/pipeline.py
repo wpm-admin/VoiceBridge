@@ -12,6 +12,7 @@ from .logging_utils import append_log_line
 from .spoken_punctuation import apply_spoken_punctuation
 from .storage import HistoryEntry, HistoryStore
 from .stream_pipeline import StreamResult
+from .text_cleanup import apply_text_style
 from .text_processor import LocalLlamaProcessor, TextProcessor
 
 
@@ -102,6 +103,7 @@ class DictationPipeline:
         final_text, llm_model = self.processor.process(dict_text, mode, rules)
         mt_ms = int(round((time.perf_counter() - t_mt) * 1000))
         final_text = final_text.strip() or dict_text
+        final_text = apply_text_style(final_text, mode.text_style)
 
         if self.timing_log:
             _append_timing_log(

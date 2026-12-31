@@ -1045,5 +1045,53 @@ class TestSpokenPunctuation(unittest.TestCase):
             self.assertEqual(res.entry.final_text, "Привет, как дела?")
 
 
+class TestTextStyle(unittest.TestCase):
+    def test_casual_drops_only_final_period(self) -> None:
+        from voicebridge.text_cleanup import apply_text_style
+
+        self.assertEqual(apply_text_style("Привет, как дела.", "casual"), "Привет, как дела")
+        self.assertEqual(apply_text_style("Привет...", "casual"), "Привет...")
+        self.assertEqual(apply_text_style("Первое. Второе.", "casual"), "Первое. Второе")
+        self.assertEqual(apply_text_style("Привет", "formal"), "Привет")
+
+    def test_very_casual_preserves_urls_decimals_units(self) -> None:
+        from voicebridge.text_cleanup import apply_text_style
+
+        src = "Привет, как дела? Ссылка https://x.com/a.b и 3.14, т.е. быстро, 10 KB."
+        self.assertEqual(
+            apply_text_style(src, "very_casual"),
+            "привет как дела ссылка https://x.com/a.b и 3.14 т.е. быстро 10 KB",
+        )
+
+    def test_pipeline_applies_text_style_to_final(self) -> None:
+        from voicebridge.config import ModeConfig
+        from voicebridge.pipeline import DictationPipeline
+        from voicebridge.storage import HistoryStore
+        from voicebridge.text_processor import RegexCleanupProcessor
+
+        class _StubASR:
+            def transcribe_wav(self, wav_path, language: str = "auto") -> ASRResult:
+                return ASRResult(
+                    text="ээ привет, как дела.",
+                    language=language,
+                    model_name="stub",
+                    duration_sec=1.0,
+                )
+
+        with tempfile.TemporaryDirectory() as td:
+            store = HistoryStore(Path(td) / "h.db")
+            pipe = DictationPipeline(
+                _StubASR(), None, store, processor=RegexCleanupProcessor(), timing_log=False
+            )
+            mode = ModeConfig(
+                source_lang="ru",
+                translate_enabled=False,
+                cleanup_enabled=True,
+                text_style="casual",
+            )
+            res = pipe.process_mode_wav(Path(td) / "x.wav", mode, [])
+            self.assertEqual(res.entry.final_text, "Привет, как дела")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -61,6 +61,7 @@ class ModeConfig:
     cleanup_custom_words: str = ""
     spoken_punctuation_enabled: bool = False
     spoken_punctuation_prefix: str = "знак"
+    text_style: str = "formal"  # "formal" | "casual" | "very_casual"
     style_prompt: str = ""
     temperature: float = 0.15
     use_dictionary: bool = True
@@ -166,6 +167,7 @@ class AppSettings:
     cleanup_custom_words: str = ""
     spoken_punctuation_enabled: bool = False
     spoken_punctuation_prefix: str = "знак"
+    text_style: str = "formal"  # "formal" | "casual" | "very_casual"
 
     # Dictation UX
     theme: str = "dark"  # "dark" | "light"
@@ -196,6 +198,7 @@ class AppSettings:
             cleanup_custom_words=(self.cleanup_custom_words or ""),
             spoken_punctuation_enabled=bool(self.spoken_punctuation_enabled),
             spoken_punctuation_prefix=(self.spoken_punctuation_prefix or "знак"),
+            text_style=(self.text_style or "formal"),
         )
 
     def extra_known_models(self) -> list[str]:

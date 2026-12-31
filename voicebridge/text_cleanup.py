@@ -337,3 +337,45 @@ def clean_fillers(
 
     out = _SENTENCE_CAP_RE.sub(_cap, out)
     return out
+
+
+TEXT_STYLES: tuple[str, ...] = ("formal", "casual", "very_casual")
+
+_CASE_SENSITIVE_UNITS = {"B", "KB", "MB", "GB", "TB", "KiB", "MiB", "GiB", "TiB"}
+_PROSE_PUNCT = ",.;:!?"
+_INTERNAL_DOT_RE = re.compile(r"\w\.\w")
+
+
+def apply_text_style(text: str, style: str = "formal") -> str:
+    """Chat-oriented output styles, deterministic (0 ms).
+
+    formal: unchanged. casual: drop the single final period (ellipsis kept).
+    very_casual: lowercase and drop prose punctuation, preserving URLs, addresses,
+    decimals, intra-word dots (abbreviations, filenames) and case-sensitive units.
+    """
+    if not text or style == "formal":
+        return text
+    if style == "casual":
+        stripped = text.rstrip()
+        if stripped.endswith(".") and not stripped.endswith("..."):
+            stripped = stripped[:-1].rstrip()
+        return stripped
+    if style != "very_casual":
+        return text
+    out: list[str] = []
+    for tok in text.split():
+        if "://" in tok or "@" in tok or tok.startswith(("www.", "/")):
+            out.append(tok)
+            continue
+        core = tok.strip(_PROSE_PUNCT + "…")
+        if core in _CASE_SENSITIVE_UNITS:
+            out.append(core)
+            continue
+        low = tok.lower()
+        if _INTERNAL_DOT_RE.search(low):
+            out.append(low.strip(",!?;:…"))
+            continue
+        bare = low.strip(_PROSE_PUNCT + "…")
+        if bare:
+            out.append(bare)
+    return " ".join(out)

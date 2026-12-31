@@ -12,6 +12,7 @@ from .config import DictionaryRule, ModeConfig
 from .dictionary import apply_dictionary
 from .live_preview import is_preview_fresh_enough, should_refresh_preview
 from .spoken_punctuation import apply_spoken_punctuation
+from .text_cleanup import apply_text_style
 from .text_processor import TextProcessor
 from .vad_chunker import AudioChunk, VadChunker
 
@@ -397,7 +398,7 @@ class ChunkedStreamSession:
             return StreamResult(
                 raw_text=raw_text,
                 dict_text=dict_text,
-                final_text=final_text or dict_text or raw_text,
+                final_text=apply_text_style(final_text or dict_text or raw_text, self._mode.text_style),
                 dict_hits=dict_hits,
                 asr_ms=asr_ms,
                 mt_ms=mt_ms,
